@@ -1301,9 +1301,9 @@ The product dossier recommends deploying the frontend through services such as V
 
 The supplied project README identifies the following deployment targets:
 
-- **Frontend:** `https://tata-ai-frontend.onrender.com`
-- **Backend API / Swagger:** `https://tata-ai-backend-og7t.onrender.com/docs`
-- **Backend Health:** `https://tata-ai-backend-og7t.onrender.com/`
+- **Frontend:** `https://tata-ai-frontend-u4q47gzonq-uc.a.run.app/  `
+- **Backend API / Swagger:** `https://tata-ai-backend-u4q47gzonq-uc.a.run.app`
+
 
 >
 
