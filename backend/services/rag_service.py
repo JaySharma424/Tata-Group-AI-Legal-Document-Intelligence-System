@@ -96,10 +96,14 @@ class RAGKnowledgeService:
                         return vectors
                 raise RuntimeError("Embedding provider returned an incomplete or empty vector batch.")
             except Exception as exc:
+                status_code = getattr(exc, "status_code", None)
+                if status_code is None:
+                    status_code = getattr(exc, "code", None)
                 logger.warning(
-                    "Gemini embedding request failed on attempt %s (%s)",
+                    "Gemini embedding request failed on attempt %s (%s, status=%s)",
                     attempt + 1,
                     type(exc).__name__,
+                    status_code,
                 )
                 if attempt + 1 < retries:
                     time.sleep(0.2 * (attempt + 1))
