@@ -4,23 +4,16 @@ import base64
 import asyncio
 import json
 from typing import Optional
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, BackgroundTasks, UploadFile, File, Form, HTTPException, Depends, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from redis import Redis
-from rq import Queue
 
-from backend.database import get_db
-from backend.models import DocumentModel, ClauseModel, AuditLogModel, UserModel
+from backend.database import SessionLocal, get_db
+from backend.models import DocumentModel, ClauseModel, AuditLogModel, PipelineEventModel, UserModel
 from backend.api.v1.auth import get_current_user
 from backend.services.llm_config import get_llm_config
 from backend.document_pipeline.reporting.docx_remediation_service import DocxRemediationService
 from backend.document_pipeline.reporting.report_service import ReportService
-
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-redis_conn = Redis.from_url(REDIS_URL)
-redis_async = Redis.from_url(REDIS_URL, decode_responses=True)
-task_queue = Queue('document_processing', connection=redis_conn)
 
 router = APIRouter()
 docx_remediation_service = DocxRemediationService()
@@ -36,56 +29,77 @@ MAX_FILE_SIZE = 15 * 1024 * 1024
 def sanitize_text(val: str) -> str:
     return val.replace('\x00', '') if isinstance(val, str) else val
 
+def process_document_task(
+    job_id: str,
+    file_data_base64: str,
+    filename: str,
+    user_email: str,
+    user_role: str,
+    business_unit: str,
+) -> None:
+    from backend.document_pipeline.workers.document_worker import process_document
+
+    process_document(
+        job_id,
+        file_data_base64,
+        filename,
+        user_email,
+        user_role,
+        business_unit,
+    )
+
+def load_pipeline_events(job_id: str, after_id: int) -> list:
+    db = SessionLocal()
+    try:
+        events = (
+            db.query(PipelineEventModel)
+            .filter(PipelineEventModel.job_id == job_id, PipelineEventModel.id > after_id)
+            .order_by(PipelineEventModel.id.asc())
+            .all()
+        )
+        return [
+            {
+                "id": event.id,
+                "job_id": event.job_id,
+                "stage": event.stage,
+                "step": event.step,
+                "progress": event.progress,
+                "message": event.message,
+                "payload": json.loads(event.payload or "{}"),
+                "timestamp": event.created_at.timestamp(),
+            }
+            for event in events
+        ]
+    finally:
+        db.close()
+
 # ---------------------------------------------------------
 # REAL-TIME WEBSOCKET STREAMING GATEWAY
 # ---------------------------------------------------------
 @router.websocket("/ws/{job_id}")
 async def websocket_pipeline_endpoint(websocket: WebSocket, job_id: str):
-    """Streams live Redis pipeline events directly to PipelineVisualizer."""
+    """Streams persisted pipeline events to the document workspace."""
     await websocket.accept()
-    pubsub = redis_async.pubsub()
-    await asyncio.to_thread(pubsub.subscribe, f"pipeline:{job_id}")
-
-    initial_state = await asyncio.to_thread(redis_async.get, f"pipeline_state:{job_id}")
-    if initial_state:
-        try:
-            await websocket.send_text(initial_state)
-        except Exception:
-            pass
-
+    last_event_id = 0
     try:
         while True:
-            message = await asyncio.to_thread(pubsub.get_message, ignore_subscribe_messages=True, timeout=1.0)
-            if message and message.get("data"):
-                data = message["data"]
-                try:
-                    await websocket.send_text(data)
-                except Exception:
-                    break
-                try:
-                    parsed = json.loads(data)
-                    if parsed.get("step") in ["COMPLETED", "FAILED"]:
-                        break
-                except Exception:
-                    pass
+            events = await asyncio.to_thread(load_pipeline_events, job_id, last_event_id)
+            for event in events:
+                await websocket.send_text(json.dumps(event))
+                last_event_id = event["id"]
+                if event["step"] in {"COMPLETED", "FAILED"}:
+                    await websocket.close()
+                    return
             await asyncio.sleep(0.5)
-    except (WebSocketDisconnect, Exception):
-        pass
-    finally:
-        try:
-            await asyncio.to_thread(pubsub.unsubscribe, f"pipeline:{job_id}")
-        except Exception:
-            pass
-        try:
-            await websocket.close()
-        except Exception:
-            pass
+    except WebSocketDisconnect:
+        return
 
 # ---------------------------------------------------------
 # DOCUMENT UPLOAD & INGESTION
 # ---------------------------------------------------------
 @router.post("/upload", status_code=status.HTTP_202_ACCEPTED)
 async def upload_document(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     business_unit: str = Form(...),
     document_category: str = Form(...),
@@ -129,20 +143,18 @@ async def upload_document(
     db.add(db_doc)
     db.commit()
 
-    task_queue.enqueue(
-        'backend.document_pipeline.workers.redis_worker.process_document',
+    background_tasks.add_task(
+        process_document_task,
         job_id,
         encoded_file_data,
         clean_filename,
         current_user.email,
         current_user.role,
         business_unit,
-        job_id=job_id,
-        job_timeout='1h'
     )
 
     return {
-        "message": "Document uploaded successfully. Processing in V2 background pipeline.",
+        "message": "Document uploaded successfully. Processing in the background.",
         "job_id": job_id,
         "status": "processing"
     }
@@ -153,12 +165,27 @@ async def get_document_status(job_id: str, db: Session = Depends(get_db)):
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
     
-    is_complete = getattr(doc, "ocr_confidence", 0.0) > 0.0
+    latest_event = (
+        db.query(PipelineEventModel)
+        .filter(PipelineEventModel.job_id == job_id)
+        .order_by(PipelineEventModel.id.desc())
+        .first()
+    )
+    if latest_event and latest_event.step == "COMPLETED":
+        status_value = "completed"
+    elif latest_event and latest_event.step == "FAILED":
+        status_value = "failed"
+    else:
+        status_value = "completed" if getattr(doc, "ocr_confidence", 0.0) > 0.0 else "processing"
     return {
         "job_id": doc.job_id,
-        "status": "completed" if is_complete else "processing",
+        "status": status_value,
         "filename": doc.filename,
-        "ocr_confidence": doc.ocr_confidence
+        "ocr_confidence": doc.ocr_confidence,
+        "stage": latest_event.stage if latest_event else 0,
+        "step": latest_event.step if latest_event else "QUEUED",
+        "progress": latest_event.progress if latest_event else 0,
+        "message": latest_event.message if latest_event else "Waiting for processing to start.",
     }
 
 @router.get("/history")
@@ -176,6 +203,7 @@ async def get_document_history(current_user: UserModel = Depends(get_current_use
             "document_category": doc.document_category,
             "confidentiality_level": doc.confidentiality_level,
             "ocr_confidence": doc.ocr_confidence,
+            "requires_manual_review": doc.requires_manual_review,
             "pages": doc.pages,
             "entities_detected": doc.entities_detected,
             "created_at": doc.created_at.isoformat() if doc.created_at else None,
@@ -199,14 +227,6 @@ async def get_document_details(document_id: str, db: Session = Depends(get_db)):
 
     clauses = db.query(ClauseModel).filter(ClauseModel.job_id == document_id).all()
 
-    page_breakdown = []
-    try:
-        cached_pages = redis_async.get(f"pipeline_pages:{document_id}")
-        if cached_pages:
-            page_breakdown = json.loads(cached_pages)
-    except Exception:
-        page_breakdown = []
-
     return {
         "document": {
             "job_id": doc.job_id,
@@ -222,7 +242,7 @@ async def get_document_details(document_id: str, db: Session = Depends(get_db)):
             "ragas_answer_relevancy": doc.ragas_answer_relevancy,
             "ragas_context_precision": doc.ragas_context_precision,
             "ragas_context_recall": doc.ragas_context_recall,
-            "page_breakdown": page_breakdown
+            "page_breakdown": []
         },
         "clauses": [
             {

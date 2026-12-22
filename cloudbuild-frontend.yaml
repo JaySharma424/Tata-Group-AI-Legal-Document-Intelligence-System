@@ -1,0 +1,16 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --build-arg
+      - VITE_API_BASE_URL=${_VITE_API_BASE_URL}
+      - --build-arg
+      - VITE_GOOGLE_CLIENT_ID=${_VITE_GOOGLE_CLIENT_ID}
+      - --tag
+      - ${_IMAGE}
+      - frontend
+images:
+  - ${_IMAGE}
+substitutions:
+  _VITE_API_BASE_URL: /api/v1
+  _VITE_GOOGLE_CLIENT_ID: ''

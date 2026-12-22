@@ -99,6 +99,19 @@ class DocumentModel(Base):
     audit_logs = relationship("AuditLogModel", back_populates="document", cascade="all, delete-orphan")
 
 
+class PipelineEventModel(Base):
+    __tablename__ = "pipeline_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    job_id = Column(String, ForeignKey("documents.job_id", ondelete="CASCADE"), index=True, nullable=False)
+    stage = Column(Integer, nullable=False)
+    step = Column(String, nullable=False)
+    progress = Column(Integer, nullable=False)
+    message = Column(Text, nullable=False)
+    payload = Column(Text, nullable=False, default="{}")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
 class ClauseModel(Base):
     __tablename__ = "extracted_clauses"
     __table_args__ = {'extend_existing': True}

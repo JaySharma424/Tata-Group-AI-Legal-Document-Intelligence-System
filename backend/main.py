@@ -35,7 +35,7 @@ ensure_database_schema_upgrades()
 app = FastAPI(title="Tata AI Legal Intelligence API", version="1.0.0")
 
 # -------------------------------------------------------------------------
-# HEALTH CHECK (Supports both GET and HEAD for Render orchestrator)
+# HEALTH CHECK (Supports Render and Cloud Run)
 # -------------------------------------------------------------------------
 @app.get("/")
 @app.head("/")
@@ -52,6 +52,9 @@ allowed_origins = [
     "http://localhost:3000",
     "http://127.0.0.1:5173",
 ]
+frontend_origin = os.getenv("FRONTEND_ORIGIN", "").rstrip("/")
+if frontend_origin and frontend_origin not in allowed_origins:
+    allowed_origins.append(frontend_origin)
 
 allow_origin_regex = r"https://([a-zA-Z0-9-]+\.)*onrender\.com"
 

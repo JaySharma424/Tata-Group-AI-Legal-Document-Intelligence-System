@@ -11,12 +11,13 @@ WORKDIR /app
 # Install system dependencies (Updated for Debian Trixie/Bookworm)
 RUN apt-get update && apt-get install -y \
     build-essential \
+    tesseract-ocr \
     libgl1 \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy and install Python dependencies
-COPY requirements.txt .
+COPY backend/requirements.txt ./requirements.txt
 RUN pip install --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
@@ -29,8 +30,8 @@ COPY ./backend ./backend
 # Create necessary storage directories for uploads and PDF reports
 RUN mkdir -p /app/backend/storage/uploads /app/backend/storage/reports /app/data/uploads
 
-# Expose the FastAPI port
-EXPOSE 8000
+# Expose the Cloud Run default port
+EXPOSE 8080
 
 # Command to run the Uvicorn server
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8080}"]
