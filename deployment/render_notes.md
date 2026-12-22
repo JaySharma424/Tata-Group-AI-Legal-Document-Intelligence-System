@@ -23,7 +23,7 @@ When deployed via Render Blueprint or created manually, the static site uses the
 | :--- | :--- | :--- |
 | **Service Type** | Static Site (`web` runtime: `static`) | Hosted as compiled static web assets served over CDN |
 | **Name** | `tata-ai-frontend` | Service name identifier in Render |
-| **Build Command** | `cd frontend && npm install && npm run build` | Installs Node packages and executes Vite production build |
+| **Build Command** | `cd frontend && npm ci && npm run build` | Installs locked Node packages and executes Vite production build |
 | **Publish Directory** | `./frontend/dist` | Directory containing built static output (`dist/`) |
 
 ### 2. Environment Variables Configuration
@@ -31,7 +31,7 @@ Configure the following environment variable in the Render Dashboard under **Sta
 
 | Variable Name | Value / Example | Description |
 | :--- | :--- | :--- |
-| `VITE_API_BASE_URL` | `https://tata-ai-backend-og7t.onrender.com` | Production URL of FastAPI backend used by Axios requests |
+| `VITE_API_BASE_URL` | `https://tata-ai-backend.onrender.com/api/v1` | Production API base URL consumed by the frontend build |
 
 ---
 
@@ -39,13 +39,7 @@ Configure the following environment variable in the Render Dashboard under **Sta
 
 Because the application uses client-side routing (React Router), refreshing the browser on direct application sub-paths (e.g., `/admin` or `/workspace`) will cause a `404 Not Found` error unless Render is instructed to route all incoming HTTP requests to `index.html`.
 
-### How to Configure Rewrites on Render:
-1. Go to the **Render Dashboard** and select your **`tata-ai-frontend`** Static Site.
-2. Navigate to **Redirects / Rewrites** in the left sidebar menu.
-3. Add a new rule with the following parameters:
-   * **Source:** `/*`
-   * **Destination:** `/index.html`
-   * **Action:** `Rewrite` (200 Status Code)
+The Blueprint configures the `/*` to `/index.html` rewrite automatically.
 
 *(Note: When deploying locally or via containerized Nginx Docker builds, this behavior is handled by `try_files $uri $uri/ /index.html;` in Nginx configuration).*
 
