@@ -12,3 +12,11 @@ __pycache__/
 
 # Ignore Git
 .git/
+
+# Keep local credentials out of build contexts
+.env
+.env.*
+*.env
+**/.env
+**/.env.*
+**/*.env

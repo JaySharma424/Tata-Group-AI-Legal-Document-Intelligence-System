@@ -1,7 +1,38 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { ShieldCheck, Lock, Building2, UserCheck, Mail, ArrowLeft, Award } from 'lucide-react';
+import { ShieldCheck, Building2, UserCheck, Mail, ArrowLeft, Award } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
+
+interface GoogleCredentialResponse {
+  credential: string;
+}
+
+interface GoogleIdentityServices {
+  accounts: {
+    id: {
+      initialize: (options: {
+        client_id: string;
+        callback: (response: GoogleCredentialResponse) => void;
+      }) => void;
+      renderButton: (
+        element: HTMLElement,
+        options: {
+          theme: 'outline';
+          size: 'large';
+          text: 'continue_with';
+          shape: 'rectangular';
+          width: number;
+        },
+      ) => void;
+    };
+  };
+}
+
+declare global {
+  interface Window {
+    google?: GoogleIdentityServices;
+  }
+}
 
 interface UserData {
   name?: string;
@@ -18,6 +49,10 @@ type AuthView = 'login' | 'register' | 'forgot';
 
 export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
   const [view, setView] = useState<AuthView>('login');
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
+  const [googleScriptError, setGoogleScriptError] = useState('');
+  const googleButtonRef = useRef<HTMLDivElement>(null);
+  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || '';
   
   // Form States
   const [email, setEmail] = useState('');
@@ -34,6 +69,73 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
     setError('');
     setSuccessMessage('');
   };
+
+  const handleGoogleCredential = useCallback(async (response: GoogleCredentialResponse) => {
+    if (!response.credential) {
+      setError('Google did not return a sign-in credential. Please try again.');
+      return;
+    }
+
+    resetMessages();
+    setIsGoogleSigningIn(true);
+    try {
+      const result = await axios.post(`${API_BASE_URL}/auth/google`, {
+        credential: response.credential,
+      });
+      const token = result.data?.access_token;
+      const userData = result.data?.user;
+      if (!token || !userData) {
+        throw new Error('The sign-in service returned an incomplete response.');
+      }
+
+      sessionStorage.setItem('access_token', token);
+      sessionStorage.setItem('user', JSON.stringify(userData));
+      onLoginSuccess(token, userData);
+    } catch (err: any) {
+      console.error('Google sign-in failed:', err);
+      const detail = err.response?.data?.detail;
+      setError(typeof detail === 'string' ? detail : 'Google sign-in failed. Please try again.');
+    } finally {
+      setIsGoogleSigningIn(false);
+    }
+  }, [onLoginSuccess]);
+
+  useEffect(() => {
+    if (view !== 'login' || !googleClientId) return;
+
+    let active = true;
+    const renderGoogleButton = () => {
+      if (!active || !window.google || !googleButtonRef.current) return;
+      googleButtonRef.current.replaceChildren();
+      window.google.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: handleGoogleCredential,
+      });
+      window.google.accounts.id.renderButton(googleButtonRef.current, {
+        theme: 'outline',
+        size: 'large',
+        text: 'continue_with',
+        shape: 'rectangular',
+        width: Math.min(360, googleButtonRef.current.clientWidth),
+      });
+    };
+
+    const script = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]',
+    );
+    if (window.google) {
+      renderGoogleButton();
+    } else if (script) {
+      script.addEventListener('load', renderGoogleButton, { once: true });
+      script.addEventListener('error', () => {
+        if (active) setGoogleScriptError('Google sign-in could not be loaded. Check your connection and try again.');
+      }, { once: true });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [googleClientId, handleGoogleCredential, view]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -114,16 +216,7 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
   const handleForgotPassword = (e: React.FormEvent) => {
     e.preventDefault();
     resetMessages();
-
-    if (!email) {
-      setError('Please enter your corporate email address.');
-      return;
-    }
-    setSuccessMessage('Password reset instructions have been sent to your corporate email.');
-    setTimeout(() => {
-      setSuccessMessage('');
-      setView('login');
-    }, 2000);
+    setError('Email password recovery is not enabled. Please contact your administrator or use Google Sign-In.');
   };
 
   return (
@@ -163,10 +256,11 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
 
         {/* VIEW 1: LOGIN */}
         {view === 'login' && (
+          <>
           <form onSubmit={handleLoginSubmit} className="space-y-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase mb-1 flex items-center gap-1.5">
-                <Mail className="w-3.5 h-3.5 text-[#003B73]" /> Corporate Email
+                <Mail className="w-3.5 h-3.5 text-[#003B73]" /> Email address
               </label>
               <input 
                 type="email" 
@@ -175,7 +269,7 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#003B73] bg-slate-50 text-slate-900"
-                placeholder="name@tata.com"
+                placeholder="you@example.com"
               />
             </div>
 
@@ -205,7 +299,7 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
               type="submit" 
               className="w-full bg-[#002B49] hover:bg-[#003B73] text-white py-3 rounded-lg text-sm font-bold transition-all shadow-lg shadow-[#002B49]/20 flex items-center justify-center gap-2 cursor-pointer mt-2"
             >
-              <ShieldCheck className="w-4 h-4 text-[#00A3E0]" /> Secure Corporate Sign In
+              <ShieldCheck className="w-4 h-4 text-[#00A3E0]" /> Sign in with email
             </button>
 
             <div className="text-center pt-2">
@@ -219,6 +313,29 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
               </button>
             </div>
           </form>
+
+          <div className="flex items-center gap-3 py-1" aria-hidden="true">
+            <div className="h-px flex-1 bg-slate-200" />
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">or</span>
+            <div className="h-px flex-1 bg-slate-200" />
+          </div>
+
+          {googleClientId ? (
+            <div className="space-y-2">
+              <div ref={googleButtonRef} className="flex min-h-10 justify-center" />
+              {isGoogleSigningIn && (
+                <p className="text-center text-xs text-slate-500" role="status">Verifying Google account…</p>
+              )}
+              {googleScriptError && (
+                <p className="text-center text-xs text-rose-700" role="alert">{googleScriptError}</p>
+              )}
+            </div>
+          ) : (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-center text-xs leading-relaxed text-amber-900">
+              Google Sign-In needs a web OAuth client ID configured for this deployment.
+            </p>
+          )}
+          </>
         )}
 
         {/* VIEW 2: REGISTER */}
@@ -240,7 +357,7 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Corporate Email</label>
+              <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Email address</label>
               <input 
                 type="email" 
                 required
@@ -248,7 +365,7 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#003B73] bg-slate-50 text-slate-900"
-                placeholder="name@tata.com"
+                placeholder="you@example.com"
               />
             </div>
 
@@ -320,28 +437,8 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
         {view === 'forgot' && (
           <form onSubmit={handleForgotPassword} className="space-y-4">
             <p className="text-xs text-slate-500 leading-relaxed">
-              Enter your registered corporate email address and we will send password reset instructions.
+              Email password recovery is not enabled for this deployment. Contact your administrator or use Google Sign-In.
             </p>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Corporate Email</label>
-              <input 
-                type="email" 
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#003B73] bg-slate-50 text-slate-900"
-                placeholder="name@tata.com"
-              />
-            </div>
-
-            <button 
-              type="submit" 
-              className="w-full bg-[#002B49] text-white py-3 rounded-lg text-sm font-bold hover:bg-[#003B73] transition-colors shadow-md cursor-pointer"
-            >
-              Send Reset Instructions
-            </button>
 
             <div className="text-center pt-2">
               <button 

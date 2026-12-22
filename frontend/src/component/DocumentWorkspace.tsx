@@ -191,7 +191,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
 
       const jobId = response.data?.job_id;
       if (!jobId) {
-        throw new Error('No job identifier returned by backend queue.');
+        throw new Error('No job identifier returned by the backend.');
       }
 
       setActiveJobId(jobId);
@@ -219,7 +219,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
             wsCompleted = true;
             ws.close();
             setLoading(false);
-            alert(data.message || 'Processing failed on the background worker.');
+            alert(data.message || 'Document processing failed.');
           }
         } catch (err) {
           console.error('WebSocket message parsing error:', err);
@@ -240,6 +240,8 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
 
         try {
           const statusRes = await axios.get(`${API_BASE_URL}/documents/status/${jobId}`);
+          if (statusRes.data?.stage) setPipelineStage(statusRes.data.stage);
+          if (statusRes.data?.message) setPipelineMessage(statusRes.data.message);
           if (statusRes.data?.status === 'completed') {
             clearInterval(pollInterval);
             if (activeWsRef.current) activeWsRef.current.close();
@@ -247,6 +249,11 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
             window.dispatchEvent(new Event('audit_updated'));
             setLoading(false);
             setActiveTab('clauses');
+          } else if (statusRes.data?.status === 'failed') {
+            clearInterval(pollInterval);
+            if (activeWsRef.current) activeWsRef.current.close();
+            setLoading(false);
+            alert(statusRes.data.message || 'Document processing failed.');
           } else if (Date.now() - startTime > 900000) {
             clearInterval(pollInterval);
             setLoading(false);

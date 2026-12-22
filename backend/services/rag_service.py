@@ -1,10 +1,11 @@
-import csv
-import glob
+import logging
 import os
 import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
 from google import genai
 from google.genai import types
 from qdrant_client import QdrantClient
@@ -17,150 +18,368 @@ from qdrant_client.models import (
     VectorParams,
 )
 from sqlalchemy import text
-from backend.database import SessionLocal, Base, engine
+
+from backend.database import Base, SessionLocal, engine
 from backend.models import KnowledgeBaseModel
 from backend.services.llm_config import get_llm_config
+
+logger = logging.getLogger(__name__)
 
 
 class RAGKnowledgeService:
     def __init__(self, storage_path: str = "./backend/storage/qdrant_db"):
-        self.collection_name = "tata_legal_knowledge_v4"
+        self.collection_name = os.getenv("QDRANT_COLLECTION", "tata_legal_knowledge_v4").strip()
         self.vector_dim = 768
 
-        # Auto-migration: Ensure table exists and add risk_level column if missing
         try:
             Base.metadata.create_all(bind=engine)
             with engine.begin() as conn:
-                conn.execute(text("ALTER TABLE knowledge_base ADD COLUMN IF NOT EXISTS risk_level VARCHAR DEFAULT 'MEDIUM';"))
-        except Exception as e:
-            print(f"[WARN] Postgres migration error: {e}")
+                conn.execute(text(
+                    "ALTER TABLE knowledge_base ADD COLUMN IF NOT EXISTS risk_level VARCHAR DEFAULT 'MEDIUM';"
+                ))
+        except Exception as exc:
+            logger.warning("Knowledge base schema check failed (%s)", type(exc).__name__)
 
         google_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
         config = get_llm_config()
         db_key = config.get("api_key", "")
-        if db_key and not any(db_key.startswith(p) for p in ("nvapi-", "sk-", "gsk_")):
+        if db_key and not any(db_key.startswith(prefix) for prefix in ("nvapi-", "sk-", "gsk_")):
             google_key = db_key
 
-        if google_key:
-            try:
-                self.client = genai.Client(api_key=google_key)
-                self.has_api_key = True
-            except Exception:
-                self.client = None
-                self.has_api_key = False
-        else:
+        try:
+            self.client = genai.Client(api_key=google_key) if google_key else None
+            self.has_api_key = self.client is not None
+        except Exception as exc:
+            logger.warning("Gemini embedding client initialization failed (%s)", type(exc).__name__)
             self.client = None
             self.has_api_key = False
 
         qdrant_url = (os.getenv("QDRANT_URL") or "").strip()
         qdrant_api_key = (os.getenv("QDRANT_API_KEY") or "").strip()
+        self.qdrant_configured = bool(qdrant_url and qdrant_api_key)
+        self.qdrant_configuration_incomplete = bool(qdrant_url) != bool(qdrant_api_key)
+        self.qdrant: Optional[QdrantClient] = None
+        self.qdrant_initialization_error: Optional[str] = None
 
-        if qdrant_url and qdrant_api_key:
-            if not qdrant_url.startswith("http"):
+        if self.qdrant_configured:
+            if not qdrant_url.startswith(("http://", "https://")):
                 qdrant_url = f"https://{qdrant_url}"
             try:
                 self.qdrant = QdrantClient(url=qdrant_url, api_key=qdrant_api_key, timeout=25)
-            except Exception:
-                self.qdrant = QdrantClient(":memory:")
-        else:
-            self.qdrant = QdrantClient(":memory:")
+            except Exception as exc:
+                self.qdrant_initialization_error = type(exc).__name__
+                logger.error("Qdrant client initialization failed (%s)", self.qdrant_initialization_error)
 
-    def _get_embedding(self, text_input: str, retries: int = 2) -> List[float]:
-        if not self.has_api_key or not self.client or not text_input.strip():
-            return [0.0] * self.vector_dim
+    def _fit_vector(self, values: List[float]) -> List[float]:
+        vector = list(values[:self.vector_dim])
+        if len(vector) < self.vector_dim:
+            vector.extend([0.0] * (self.vector_dim - len(vector)))
+        return vector
+
+    def _get_embeddings(self, texts: List[str], retries: int = 2) -> List[List[float]]:
+        if not self.has_api_key or not self.client:
+            raise RuntimeError("Gemini embeddings are not configured.")
+        if not texts or any(not item.strip() for item in texts):
+            raise ValueError("Embedding inputs must not be empty.")
 
         for attempt in range(retries):
             try:
                 response = self.client.models.embed_content(
                     model="gemini-embedding-001",
-                    contents=text_input[:2000],
-                    config=types.EmbedContentConfig(output_dimensionality=768),
+                    contents=[item[:2000] for item in texts],
+                    config=types.EmbedContentConfig(output_dimensionality=self.vector_dim),
                 )
-                if response and response.embeddings:
-                    emb = list(response.embeddings[0].values)
-                    if len(emb) > 768:
-                        emb = emb[:768]
-                    elif len(emb) < 768:
-                        emb = emb + [0.0] * (768 - len(emb))
-                    return emb
-            except Exception:
-                time.sleep(0.2 * (attempt + 1))
-        return [0.0] * self.vector_dim
+                embeddings = response.embeddings if response else None
+                if embeddings and len(embeddings) == len(texts):
+                    vectors = [self._fit_vector(list(item.values)) for item in embeddings]
+                    if all(any(value != 0.0 for value in vector) for vector in vectors):
+                        return vectors
+                raise RuntimeError("Embedding provider returned an incomplete or empty vector batch.")
+            except Exception as exc:
+                logger.warning(
+                    "Gemini embedding request failed on attempt %s (%s)",
+                    attempt + 1,
+                    type(exc).__name__,
+                )
+                if attempt + 1 < retries:
+                    time.sleep(0.2 * (attempt + 1))
 
-    def semantic_search(self, query: str, top_k: int = 3, filters: Optional[Dict] = None) -> List[Dict]:
-        query_vector = self._get_embedding(query[:1500])
-        has_vector = any(v != 0.0 for v in query_vector)
-        candidates = []
+        raise RuntimeError("Gemini embedding request failed after retries.")
 
-        # 1. Vector Search in Qdrant Cloud
-        if has_vector:
+    def _get_embedding(self, text_input: str) -> List[float]:
+        if not text_input.strip():
+            return [0.0] * self.vector_dim
+        try:
+            return self._get_embeddings([text_input])[0]
+        except RuntimeError as exc:
+            logger.warning("Query embedding unavailable (%s)", type(exc).__name__)
+            return [0.0] * self.vector_dim
+
+    def health_status(self) -> Dict[str, Any]:
+        base = {
+            "collection": self.collection_name,
+            "points_count": None,
+            "vectors_count": None,
+        }
+        if self.qdrant_configuration_incomplete:
+            return {**base, "status": "misconfigured"}
+        if not self.qdrant_configured:
+            return {**base, "status": "not_configured"}
+        if self.qdrant is None:
+            return {
+                **base,
+                "status": "unavailable",
+                "error_type": self.qdrant_initialization_error or "ClientInitializationError",
+            }
+
+        try:
+            collection = self.qdrant.get_collection(collection_name=self.collection_name)
+            return {
+                **base,
+                "status": "connected",
+                "points_count": collection.points_count,
+                "vectors_count": collection.vectors_count,
+            }
+        except Exception as exc:
+            logger.warning("Qdrant health check failed (%s)", type(exc).__name__)
+            return {**base, "status": "unavailable", "error_type": type(exc).__name__}
+
+    def semantic_search(
+        self,
+        query: str,
+        top_k: int = 3,
+        filters: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        query_vector = self._get_embedding(query[:1500]) if query.strip() else []
+        has_vector = bool(query_vector) and any(value != 0.0 for value in query_vector)
+        candidates: List[Dict[str, Any]] = []
+
+        if has_vector and self.qdrant_configured and self.qdrant:
             try:
+                query_filter = None
+                category = (filters or {}).get("category")
+                if category:
+                    query_filter = Filter(
+                        should=[
+                            FieldCondition(key="clause_type", match=MatchValue(value=category)),
+                            FieldCondition(key="category", match=MatchValue(value=category)),
+                        ]
+                    )
                 results = self.qdrant.search(
                     collection_name=self.collection_name,
                     query_vector=query_vector,
+                    query_filter=query_filter,
                     limit=top_k,
                 )
                 if results:
                     db = SessionLocal()
                     try:
-                        for r in results:
-                            matched_uuid = str(r.id)
-                            pg_record = db.query(KnowledgeBaseModel).filter(KnowledgeBaseModel.id == matched_uuid).first()
-                            
-                            base_risk = pg_record.risk_level if (pg_record and getattr(pg_record, "risk_level", None)) else r.payload.get("risk_level", "MEDIUM")
-
+                        for result in results:
+                            payload = result.payload or {}
+                            knowledge_id = str(payload.get("knowledge_id") or result.id)
+                            pg_record = db.query(KnowledgeBaseModel).filter(
+                                KnowledgeBaseModel.id == knowledge_id
+                            ).first()
+                            guidance = pg_record.guidance if pg_record else payload.get("policy_text", "")
                             candidates.append({
-                                "uuid": matched_uuid,
-                                "ref": pg_record.reference_id if pg_record else r.payload.get("ref", "N/A"),
-                                "title": pg_record.title if pg_record else r.payload.get("title", ""),
-                                "clause_type": pg_record.category if pg_record else r.payload.get("clause_type", "General Provision"),
-                                "policy_text": pg_record.guidance if pg_record else r.payload.get("policy_text", ""),
-                                "guidelines": pg_record.guidance if pg_record else r.payload.get("guidelines", ""),
-                                "source": pg_record.source_file if pg_record else r.payload.get("source", "Knowledge Base"),
-                                "text": pg_record.search_text if pg_record else r.payload.get("text", ""),
-                                "risk_level": base_risk,
-                                "score": round(float(r.score), 2),
+                                "uuid": knowledge_id,
+                                "ref": pg_record.reference_id if pg_record else payload.get("ref", "N/A"),
+                                "title": pg_record.title if pg_record else payload.get("title", ""),
+                                "clause_type": pg_record.category if pg_record else payload.get(
+                                    "clause_type", "General Provision"
+                                ),
+                                "policy_text": guidance,
+                                "guidelines": pg_record.guidance if pg_record else payload.get("guidelines", ""),
+                                "source": pg_record.source_file if pg_record else payload.get(
+                                    "source", "Knowledge Base"
+                                ),
+                                "text": pg_record.search_text if pg_record else payload.get("text", ""),
+                                "risk_level": (
+                                    pg_record.risk_level if pg_record and pg_record.risk_level
+                                    else payload.get("risk_level", "MEDIUM")
+                                ),
+                                "score": round(float(result.score), 2),
                             })
                     finally:
                         db.close()
-            except Exception as e:
-                print(f"[WARN] Qdrant search error: {e}")
+            except Exception as exc:
+                logger.warning("Qdrant semantic search failed (%s)", type(exc).__name__)
 
-        # 2. Resilient Database Search
+        category_filter = (filters or {}).get("category")
         if not candidates or candidates[0]["score"] < 0.20:
-            db = SessionLocal()
-            try:
-                q_clean = re.sub(r'[^\w\s]', ' ', query.lower())
-                tokens = set(w for w in q_clean.split() if len(w) > 3)
-                all_policies = db.query(KnowledgeBaseModel).all()
+            policies = self._load_knowledge_records()
+            if category_filter:
+                policies = [
+                    policy for policy in policies
+                    if policy["category"].casefold() == str(category_filter).casefold()
+                ]
 
-                scored_policies = []
-                for p in all_policies:
-                    p_clean = re.sub(r'[^\w\s]', ' ', (p.search_text or "").lower())
-                    p_tokens = set(p_clean.split())
-                    
-                    overlap = len(tokens & p_tokens)
-                    total = len(tokens | p_tokens) or 1
-                    sim_score = round(min(0.85, max(0.12, (overlap / total) * 2.2)), 2)
+            query_tokens = set(re.findall(r"\w+", query.lower()))
+            query_tokens = {token for token in query_tokens if len(token) > 3}
+            scored_policies = []
+            for policy in policies:
+                policy_text = policy["search_text"]
+                policy_tokens = set(re.findall(r"\w+", policy_text.lower()))
+                overlap = len(query_tokens & policy_tokens)
+                union = len(query_tokens | policy_tokens) or 1
+                score = round(min(0.85, max(0.12, (overlap / union) * 2.2)), 2)
+                scored_policies.append({
+                    "uuid": policy["id"],
+                    "ref": policy["reference_id"],
+                    "title": policy["title"],
+                    "clause_type": policy["category"],
+                    "policy_text": policy["guidance"],
+                    "guidelines": policy["guidelines"],
+                    "source": policy["source_file"],
+                    "text": policy_text,
+                    "risk_level": policy["risk_level"],
+                    "score": score,
+                })
 
-                    scored_policies.append({
-                        "uuid": p.id,
-                        "ref": p.reference_id,
-                        "title": p.title,
-                        "clause_type": p.category,
-                        "policy_text": p.guidance,
-                        "guidelines": p.guidance,
-                        "source": p.source_file,
-                        "text": p.search_text,
-                        "risk_level": getattr(p, "risk_level", "MEDIUM") or "MEDIUM",
-                        "score": sim_score,
-                    })
-
-                scored_policies.sort(key=lambda x: x["score"], reverse=True)
+            scored_policies.sort(key=lambda item: item["score"], reverse=True)
+            if scored_policies:
                 candidates = scored_policies[:top_k]
-            finally:
-                db.close()
         return candidates
 
+    def retrieve_context(
+        self,
+        query_text: str = "",
+        category_filter: Optional[str] = None,
+        top_k: int = 3,
+        **kwargs: Any,
+    ) -> List[Dict[str, Any]]:
+        query = kwargs.get("query", query_text)
+        filters = {"category": category_filter} if category_filter else None
+        return self.semantic_search(query, top_k=top_k, filters=filters)
+
+    def _load_static_policy_records(self) -> List[Dict[str, str]]:
+        policy_directory = Path(__file__).resolve().parents[1] / "data" / "knowledge_base"
+        records: Dict[str, Dict[str, str]] = {}
+        for path in sorted(policy_directory.glob("*.txt")):
+            content = path.read_text(encoding="utf-8")
+            for block in re.split(r"\n\s*\n", content.strip()):
+                fields: Dict[str, str] = {}
+                for line in block.splitlines():
+                    if ":" in line:
+                        key, value = line.split(":", 1)
+                        fields[key.strip().upper()] = value.strip()
+                reference_id = fields.get("REFERENCE_ID")
+                if not reference_id:
+                    continue
+                title = fields.get("TITLE", reference_id)
+                category = fields.get("CATEGORY", "General Provision")
+                guidance = fields.get("GUIDANCE", "")
+                records[reference_id] = {
+                    "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"tata-legal:{reference_id}")),
+                    "reference_id": reference_id,
+                    "title": title,
+                    "category": category,
+                    "jurisdiction": fields.get("JURISDICTION", "Global"),
+                    "risk_level": fields.get("RISK_LEVEL", "MEDIUM"),
+                    "guidance": guidance,
+                    "source_file": path.name,
+                    "search_text": " ".join((title, category, guidance)).strip(),
+                    "guidelines": fields.get("HANDLING_GUIDELINES", ""),
+                }
+        return list(records.values())
+
+    def _load_knowledge_records(self) -> List[Dict[str, str]]:
+        records: Dict[str, Dict[str, str]] = {}
+        db = SessionLocal()
+        try:
+            for policy in db.query(KnowledgeBaseModel).all():
+                records[policy.reference_id] = {
+                    "id": str(policy.id),
+                    "reference_id": policy.reference_id,
+                    "title": policy.title,
+                    "category": policy.category,
+                    "jurisdiction": policy.jurisdiction or "Global",
+                    "risk_level": policy.risk_level or "MEDIUM",
+                    "guidance": policy.guidance,
+                    "source_file": policy.source_file,
+                    "search_text": policy.search_text or " ".join(
+                        (policy.title, policy.category, policy.guidance)
+                    ),
+                    "guidelines": policy.guidance,
+                }
+        finally:
+            db.close()
+
+        for policy in self._load_static_policy_records():
+            records.setdefault(policy["reference_id"], policy)
+        return list(records.values())
+
+    def _ensure_collection(self) -> None:
+        if not self.qdrant:
+            raise RuntimeError("Qdrant is not configured.")
+
+        collection_names = {
+            collection.name for collection in self.qdrant.get_collections().collections
+        }
+        if self.collection_name not in collection_names:
+            self.qdrant.create_collection(
+                collection_name=self.collection_name,
+                vectors_config=VectorParams(size=self.vector_dim, distance=Distance.COSINE),
+            )
+            return
+
+        info = self.qdrant.get_collection(collection_name=self.collection_name)
+        vectors = info.config.params.vectors
+        if isinstance(vectors, dict) or vectors.size != self.vector_dim:
+            raise RuntimeError(
+                f"Qdrant collection '{self.collection_name}' must use one unnamed "
+                f"{self.vector_dim}-dimension vector."
+            )
+
+    def sync_knowledge_base_to_qdrant(self, batch_size: int = 20) -> Dict[str, Any]:
+        if not self.qdrant_configured or not self.qdrant:
+            raise RuntimeError("Both QDRANT_URL and QDRANT_API_KEY must be configured.")
+        if batch_size < 1:
+            raise ValueError("batch_size must be greater than zero.")
+
+        records = self._load_knowledge_records()
+        if not records:
+            raise RuntimeError("No knowledge base policies were found to index.")
+        self._ensure_collection()
+
+        upserted = 0
+        for start in range(0, len(records), batch_size):
+            batch = records[start:start + batch_size]
+            vectors = self._get_embeddings([record["search_text"] for record in batch])
+            points = []
+            for record, vector in zip(batch, vectors):
+                try:
+                    point_id = str(uuid.UUID(record["id"]))
+                except (ValueError, AttributeError):
+                    point_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"tata-legal:{record['reference_id']}"))
+
+                payload = {
+                    "knowledge_id": record["id"],
+                    "ref": record["reference_id"],
+                    "title": record["title"],
+                    "category": record["category"],
+                    "clause_type": record["category"],
+                    "jurisdiction": record["jurisdiction"],
+                    "risk_level": record["risk_level"],
+                    "policy_text": record["guidance"],
+                    "guidelines": record["guidelines"],
+                    "source": record["source_file"],
+                    "text": record["search_text"],
+                }
+                points.append(PointStruct(id=point_id, vector=vector, payload=payload))
+
+            self.qdrant.upsert(
+                collection_name=self.collection_name,
+                points=points,
+                wait=True,
+            )
+            upserted += len(points)
+
+        return {
+            "collection": self.collection_name,
+            "source_records": len(records),
+            "upserted_points": upserted,
+        }
+
     def upsert_document_knowledge(self, doc_id: str, clauses: List[Dict]):
-        pass
+        return None

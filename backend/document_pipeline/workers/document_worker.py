@@ -1,38 +1,39 @@
 import os
 import re
-import time
 import json
 import base64
+import tempfile
+import time
 import numpy as np
-import redis
 import fitz  # PyMuPDF
+from typing import Callable
+from langgraph.graph import END, StateGraph
 from sqlalchemy.orm import Session
-from rq import get_current_job
 
 from backend.database import SessionLocal
-from backend.models import DocumentModel, ClauseModel
+from backend.models import DocumentModel, ClauseModel, PipelineEventModel
 from backend.services.rag_service import RAGKnowledgeService
 from backend.document_pipeline.normalization.normalization_service import ClauseNormalizationService
 from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService
 
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-redis_client = redis.Redis.from_url(REDIS_URL, decode_responses=True)
-
-def publish_pipeline_event(job_id: str, stage: int, step_name: str, progress: int, message: str, payload: dict = None):
-    event = {
-        "job_id": job_id,
-        "stage": stage,
-        "step": step_name,
-        "progress": progress,
-        "message": message,
-        "payload": payload or {},
-        "timestamp": time.time(),
-    }
-    try:
-        redis_client.publish(f"pipeline:{job_id}", json.dumps(event))
-        redis_client.set(f"pipeline_state:{job_id}", json.dumps(event), ex=3600)
-    except Exception as e:
-        print(f"[WARN] Redis publish error: {e}")
+def publish_pipeline_event(
+    db: Session,
+    job_id: str,
+    stage: int,
+    step_name: str,
+    progress: int,
+    message: str,
+    payload: dict = None,
+):
+    db.add(PipelineEventModel(
+        job_id=job_id,
+        stage=stage,
+        step=step_name,
+        progress=progress,
+        message=message,
+        payload=json.dumps(payload or {}),
+    ))
+    db.commit()
 
 def calculate_deterministic_page_ocr_confidence(text: str, file_extension: str, is_scanned: bool = False) -> float:
     """
@@ -260,135 +261,289 @@ def rephrase_clause_for_policy_retrieval(header: str, text: str) -> str:
     clean_header = re.sub(r'^\d+(\.\d+)*\s*', '', header).strip()
     return f"Policy Title: {clean_header}. Category: General Provision. Reference ID: CLS-GEN-020. Guidance Rule: Standard corporate contracting policy guidelines for {clean_header}."
 
+def _run_observed_node(
+    state: dict,
+    node_name: str,
+    stage: int,
+    step_name: str,
+    progress: int,
+    message: str,
+    operation: Callable[[dict], dict],
+) -> dict:
+    db = state["db"]
+    job_id = state["job_id"]
+    publish_pipeline_event(
+        db, job_id, stage, step_name, progress, message,
+        {"langgraph_node": node_name, "status": "running"},
+    )
+    started_at = time.perf_counter()
+    try:
+        result = operation(state)
+    except Exception as exc:
+        duration_ms = round((time.perf_counter() - started_at) * 1000)
+        publish_pipeline_event(
+            db, job_id, stage, step_name, progress, message,
+            {
+                "langgraph_node": node_name,
+                "status": "failed",
+                "duration_ms": duration_ms,
+                "error_type": type(exc).__name__,
+            },
+        )
+        raise
+
+    duration_ms = round((time.perf_counter() - started_at) * 1000)
+    item_count = next(
+        (
+            len(result[key])
+            for key in ("pages_data", "structured_chunks", "enriched_candidates", "final_clauses")
+            if isinstance(result.get(key), list)
+        ),
+        result.get("persisted_clause_count"),
+    )
+    payload = {
+        "langgraph_node": node_name,
+        "status": "completed",
+        "duration_ms": duration_ms,
+    }
+    if item_count is not None:
+        payload["item_count"] = item_count
+    publish_pipeline_event(db, job_id, stage, step_name, progress, message, payload)
+    return result
+
+def _extract_text_operation(state: dict) -> dict:
+    pages_data, overall_confidence = extract_text_and_confidence_all_pages(
+        state["file_path"], state["filename"]
+    )
+    return {
+        "pages_data": pages_data,
+        "overall_confidence": overall_confidence,
+        "pages_count": len(pages_data),
+    }
+
+def _segment_clauses_operation(state: dict) -> dict:
+    return {"structured_chunks": segment_page_clauses_granular(state["pages_data"])}
+
+def _retrieve_policies_operation(state: dict) -> dict:
+    enriched_candidates = []
+    similarity_floor = 0.20
+
+    for chunk in state["structured_chunks"]:
+        policy_query = rephrase_clause_for_policy_retrieval(chunk["header"], chunk["text"])
+        candidates = state["rag_service"].semantic_search(policy_query, top_k=1)
+        top_match = candidates[0] if candidates else {}
+        score = float(top_match.get("score", 0.0))
+        clause_text = chunk["text"].lower()
+
+        if not top_match or score < similarity_floor:
+            reference_id = "MISSING-POLICY"
+            clause_type = chunk["header"]
+            policy_rule = (
+                "Unapproved contractual provision: No matching approved standard found in "
+                "Knowledge Base (similarity < 20%)."
+            )
+            guidelines = "Clause represents an unmapped risk exposure. Requires explicit legal review and policy drafting."
+            risk_level = "HIGH"
+            final_score = max(0.08, score)
+        else:
+            reference_id = top_match.get("ref", "CLS-GEN-020")
+            clause_type = top_match.get("clause_type") or chunk["header"]
+            policy_rule = top_match.get("policy_text") or top_match.get("text", "")
+            guidelines = top_match.get("guidelines", "")
+            final_score = score
+            risk_level = top_match.get("risk_level", "LOW")
+            if any(
+                keyword in clause_text
+                for keyword in (
+                    "unlimited", "without any cap", "penalty of 5%", "may not terminate",
+                    "laws of the state of new york",
+                )
+            ):
+                risk_level = "HIGH"
+            elif any(
+                keyword in clause_text
+                for keyword in ("exclusive", "ten (10) years", "4 times the fees", "four (4) times")
+            ):
+                risk_level = "MEDIUM"
+
+        enriched_candidates.append({
+            "clause_type": clause_type,
+            "extracted_text": chunk["text"],
+            "rag_reference_used": reference_id,
+            "matched_policy_text": policy_rule,
+            "handling_guidelines": guidelines,
+            "taxonomy_risk": risk_level,
+            "page_reference": str(chunk.get("page", 1)),
+            "confidence_score": round(final_score, 2),
+        })
+
+    return {"enriched_candidates": enriched_candidates}
+
+def _evaluate_clauses_operation(state: dict) -> dict:
+    normalized = state["normalization_service"].normalize_clauses(state["enriched_candidates"])
+    final_clauses = []
+    batch_size = 6
+    for start in range(0, len(normalized), batch_size):
+        batch = normalized[start:start + batch_size]
+        final_clauses.extend(
+            state["reasoning_service"].evaluate_risk_and_reasoning(
+                batch,
+                business_unit=state["business_unit"],
+                user_role=state["user_role"],
+            )
+        )
+    return {"final_clauses": final_clauses}
+
+def _persist_results_operation(state: dict) -> dict:
+    db = state["db"]
+    final_clauses = state["final_clauses"]
+    doc = db.query(DocumentModel).filter(DocumentModel.job_id == state["job_id"]).first()
+    if doc:
+        doc.ocr_confidence = state["overall_confidence"]
+        doc.pages = state["pages_count"]
+        doc.entities_detected = len(final_clauses) * 4
+        doc.requires_manual_review = any(
+            clause.get("risk_level") == "HIGH" for clause in final_clauses
+        )
+
+    for clause in final_clauses:
+        db.add(ClauseModel(
+            job_id=state["job_id"],
+            clause_type=clause.get("clause_type", "General Provision"),
+            extracted_text=clause.get("extracted_text", ""),
+            confidence_score=float(clause.get("confidence_score", 0.50)),
+            risk_level=clause.get("risk_level", "LOW"),
+            risk_rationale=clause.get("risk_rationale", "Evaluated against corporate policy standards."),
+            involved_party=clause.get("involved_party", "Tata Group & Counterparty"),
+            rag_reference_used=clause.get("rag_reference_used") or "MISSING-POLICY",
+            page_reference=str(clause.get("page_reference", "1")),
+            obligation_owner=clause.get("obligation_owner", "Legal & Procurement Desk"),
+            recommended_action=clause.get("recommended_action", "Review"),
+            proposed_redline=clause.get("proposed_redline"),
+        ))
+
+    db.commit()
+    return {"persisted_clause_count": len(final_clauses)}
+
+def _extract_text_node(state: dict) -> dict:
+    return _run_observed_node(
+        state, "extract_text", 1, "OCR_SCANNING", 20,
+        "Extracting text and calculating page OCR scores.", _extract_text_operation,
+    )
+
+def _segment_clauses_node(state: dict) -> dict:
+    return _run_observed_node(
+        state, "segment_clauses", 2, "PARSING_CHUNKING", 40,
+        f"Chunking sub-clauses across {state['pages_count']} pages.", _segment_clauses_operation,
+    )
+
+def _retrieve_policies_node(state: dict) -> dict:
+    return _run_observed_node(
+        state, "retrieve_policies", 3, "VECTOR_QUERYING", 60,
+        "Retrieving policy citations from the configured knowledge base.", _retrieve_policies_operation,
+    )
+
+def _evaluate_clauses_node(state: dict) -> dict:
+    return _run_observed_node(
+        state, "evaluate_clauses", 4, "REASONING_EVALUATION", 80,
+        "Running legal reasoning and risk classification.", _evaluate_clauses_operation,
+    )
+
+def _persist_results_node(state: dict) -> dict:
+    return _run_observed_node(
+        state, "persist_results", 5, "FINALIZING_REPORT", 95,
+        "Committing analysis results to the database.", _persist_results_operation,
+    )
+
+_legal_pipeline = StateGraph(dict)
+_legal_pipeline.add_node("extract_text", _extract_text_node)
+_legal_pipeline.add_node("segment_clauses", _segment_clauses_node)
+_legal_pipeline.add_node("retrieve_policies", _retrieve_policies_node)
+_legal_pipeline.add_node("evaluate_clauses", _evaluate_clauses_node)
+_legal_pipeline.add_node("persist_results", _persist_results_node)
+_legal_pipeline.set_entry_point("extract_text")
+_legal_pipeline.add_edge("extract_text", "segment_clauses")
+_legal_pipeline.add_edge("segment_clauses", "retrieve_policies")
+_legal_pipeline.add_edge("retrieve_policies", "evaluate_clauses")
+_legal_pipeline.add_edge("evaluate_clauses", "persist_results")
+_legal_pipeline.add_edge("persist_results", END)
+legal_pipeline_graph = _legal_pipeline.compile()
+
 def process_document(
-    job_id: str = None,
+    job_id: str,
     file_data_base64: str = "",
     filename: str = "",
     user_email: str = "",
     user_role: str = "Compliance Officer",
     business_unit: str = "Procurement",
-    **kwargs
 ):
-    job = get_current_job()
-    effective_job_id = job_id or (job.id if job else None) or kwargs.get("document_id")
-    print(f"🚀 Initializing Precision Legal Intelligence Pipeline for Job: {effective_job_id}")
-
+    effective_job_id = job_id
     db: Session = SessionLocal()
-    temp_path = f"/tmp/{effective_job_id}_{filename}"
-    with open(temp_path, "wb") as f:
-        f.write(base64.b64decode(file_data_base64))
-
-    rag_service = RAGKnowledgeService()
-    normalization_service = ClauseNormalizationService()
-    reasoning_service = LegalReasoningService()
+    temp_path = os.path.join(
+        tempfile.gettempdir(),
+        f"{effective_job_id}_{os.path.basename(filename)}",
+    )
 
     try:
-        # Stage 1: Text extraction & OCR scoring
-        publish_pipeline_event(effective_job_id, 1, "OCR_SCANNING", 20, "Extracting text and calculating page OCR scores...")
-        pages_data, overall_confidence = extract_text_and_confidence_all_pages(temp_path, filename)
-        pages_count = len(pages_data)
+        print(f"Initializing legal document pipeline for job {effective_job_id}.")
+        with open(temp_path, "wb") as f:
+            f.write(base64.b64decode(file_data_base64))
 
-        # Stage 2: Sub-clause chunking
-        publish_pipeline_event(effective_job_id, 2, "PARSING_CHUNKING", 40, f"Chunking sub-clauses across {pages_count} pages...")
-        structured_chunks = segment_page_clauses_granular(pages_data)
-
-        # Stage 3: Knowledge Base retrieval
-        publish_pipeline_event(effective_job_id, 3, "VECTOR_QUERYING", 60, "Retrieving policy citations across Knowledge Base...")
-        enriched_candidates = []
-        SIMILARITY_FLOOR = 0.20
-
-        for chunk in structured_chunks:
-            policy_query = rephrase_clause_for_policy_retrieval(chunk["header"], chunk["text"])
-            candidates = rag_service.semantic_search(policy_query, top_k=1)
-            top_match = candidates[0] if candidates else {}
-            score = float(top_match.get("score", 0.0))
-
-            t = chunk["text"].lower()
-
-            if not top_match or score < SIMILARITY_FLOOR:
-                ref_id = "MISSING-POLICY"
-                derived_clause_type = chunk["header"]
-                policy_rule = "Unapproved contractual provision: No matching approved standard found in Knowledge Base (similarity < 20%)."
-                guidelines = "Clause represents an unmapped risk exposure. Requires explicit legal review and policy drafting."
-                taxonomy_risk = "HIGH"
-                final_score = max(0.08, score)
-            else:
-                ref_id = top_match.get("ref", "CLS-GEN-020")
-                derived_clause_type = top_match.get("clause_type") or chunk["header"]
-                policy_rule = top_match.get("policy_text") or top_match.get("text", "")
-                guidelines = top_match.get("guidelines", "")
-                final_score = score
-                
-                # Deterministic baseline mapped from taxonomy
-                taxonomy_risk = top_match.get("risk_level", "LOW")
-                if any(kw in t for kw in ["unlimited", "without any cap", "penalty of 5%", "may not terminate", "laws of the state of new york"]):
-                    taxonomy_risk = "HIGH"
-                elif any(kw in t for kw in ["exclusive", "ten (10) years", "4 times the fees", "four (4) times"]):
-                    taxonomy_risk = "MEDIUM"
-
-            enriched_candidates.append({
-                "clause_type": derived_clause_type,
-                "extracted_text": chunk["text"],
-                "rag_reference_used": ref_id,
-                "matched_policy_text": policy_rule,
-                "handling_guidelines": guidelines,
-                "taxonomy_risk": taxonomy_risk,
-                "page_reference": str(chunk.get("page", 1)),
-                "confidence_score": round(final_score, 2),
-            })
-
-        # Stage 4: Micro-batch LLM reasoning (6 clauses per batch)
-        publish_pipeline_event(effective_job_id, 4, "REASONING_EVALUATION", 80, "Running AI legal reasoning & risk classification...")
-        normalized = normalization_service.normalize_clauses(enriched_candidates)
-
-        final_clauses = []
-        BATCH_SIZE = 6
-        for i in range(0, len(normalized), BATCH_SIZE):
-            batch = normalized[i:i + BATCH_SIZE]
-            evaluated_batch = reasoning_service.evaluate_risk_and_reasoning(
-                batch, business_unit=business_unit, user_role=user_role
-            )
-            final_clauses.extend(evaluated_batch)
-
-        # Stage 5: Database persistence
-        publish_pipeline_event(effective_job_id, 5, "FINALIZING_REPORT", 95, "Committing risk reasoning to database...")
-        doc = db.query(DocumentModel).filter(DocumentModel.job_id == effective_job_id).first()
-        if doc:
-            doc.ocr_confidence = overall_confidence
-            doc.pages = pages_count
-            doc.entities_detected = len(final_clauses) * 4
-            doc.requires_manual_review = any(c.get("risk_level") == "HIGH" for c in final_clauses)
-
-        for c in final_clauses:
-            db.add(ClauseModel(
-                job_id=effective_job_id,
-                clause_type=c.get("clause_type", "General Provision"),
-                extracted_text=c.get("extracted_text", ""),
-                confidence_score=float(c.get("confidence_score", 0.50)),
-                risk_level=c.get("risk_level", "LOW"),
-                risk_rationale=c.get("risk_rationale", "Evaluated against corporate policy standards."),
-                involved_party=c.get("involved_party", "Tata Group & Counterparty"),
-                rag_reference_used=c.get("rag_reference_used") or "MISSING-POLICY",
-                page_reference=str(c.get("page_reference", "1")),
-                obligation_owner=c.get("obligation_owner", "Legal & Procurement Desk"),
-                recommended_action=c.get("recommended_action", "Review"),
-                proposed_redline=c.get("proposed_redline"),
-            ))
-
-        db.commit()
-
-        publish_pipeline_event(effective_job_id, 5, "COMPLETED", 100, "Analysis complete.", {
-            "clauses_count": len(final_clauses),
-            "ocr_confidence": overall_confidence,
-            "pages": pages_count,
-        })
-        print(f"✅ Fast pipeline complete for {effective_job_id}. Processed {len(final_clauses)} clauses.")
+        initial_state = {
+            "job_id": effective_job_id,
+            "filename": filename,
+            "file_path": temp_path,
+            "user_email": user_email,
+            "user_role": user_role,
+            "business_unit": business_unit,
+            "db": db,
+            "rag_service": RAGKnowledgeService(),
+            "normalization_service": ClauseNormalizationService(),
+            "reasoning_service": LegalReasoningService(),
+        }
+        result = legal_pipeline_graph.invoke(
+            initial_state,
+            config={
+                "run_name": "legal-document-analysis",
+                "tags": ["legal-document-analysis"],
+                "metadata": {"job_id": effective_job_id},
+            },
+        )
+        final_clauses = result.get("final_clauses", [])
+        overall_confidence = result.get("overall_confidence", 0.0)
+        pages_count = result.get("pages_count", 0)
+        publish_pipeline_event(
+            db,
+            effective_job_id,
+            5,
+            "COMPLETED",
+            100,
+            "Analysis complete.",
+            {
+                "langgraph_run": "completed",
+                "clauses_count": len(final_clauses),
+                "ocr_confidence": overall_confidence,
+                "pages": pages_count,
+            },
+        )
+        print(f"Legal document pipeline completed for {effective_job_id}; clauses={len(final_clauses)}.")
 
     except Exception as e:
         db.rollback()
-        publish_pipeline_event(effective_job_id, 5, "FAILED", 100, f"Error: {str(e)}")
-        print(f"❌ Worker error: {e}")
-        raise e
+        try:
+            publish_pipeline_event(
+                db,
+                effective_job_id,
+                5,
+                "FAILED",
+                100,
+                "Document processing failed.",
+                {"langgraph_run": "failed", "error_type": type(e).__name__},
+            )
+        except Exception as event_error:
+            print(f"Could not persist pipeline failure status ({type(event_error).__name__}).")
+        print(f"Document processing failed ({type(e).__name__}).")
+        raise
     finally:
         db.close()
         if os.path.exists(temp_path):

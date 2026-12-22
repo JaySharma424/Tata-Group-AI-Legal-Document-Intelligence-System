@@ -27,6 +27,7 @@ pypdf
 # AI, Vector DB & Orchestration
 google-generativeai>=0.4.0
 google-genai>=0.1.0
+google-auth>=2.0.0
 langchain>=0.2.16
 langchain-core>=0.2.30
 langchain-text-splitters>=0.2.2
@@ -50,9 +51,6 @@ python-dotenv
 ragas
 datasets
 langchain-community
-langchain-google-vertexai
 
-# V2 Architecture: Async Workers, Semantic Chunking & Hybrid OCR
-rq>=1.15.0
-redis>=5.0.0
+# V2 Architecture: Background processing, semantic chunking & hybrid OCR
 scikit-learn

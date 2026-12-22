@@ -3,15 +3,19 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
+ARG VITE_API_BASE_URL=/api/v1
+ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
+ARG VITE_GOOGLE_CLIENT_ID=
+ENV VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID}
+
 # Copy package files and install dependencies
 COPY package*.json ./
-RUN npm install
+RUN npm ci
 
 # Copy the rest of the frontend code
 COPY . .
 
-# Bypass strict TypeScript checking and build directly with Vite
-RUN npx vite build
+RUN npm run build
 
 # Stage 2: Serve with Nginx
 FROM nginx:alpine
@@ -21,7 +25,7 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 
 # Optional: Overwrite default Nginx config to handle React Router (SPA) fallback
 RUN echo 'server { \
-    listen 80; \
+    listen 8080; \
     location / { \
         root /usr/share/nginx/html; \
         index index.html index.htm; \
@@ -30,7 +34,7 @@ RUN echo 'server { \
 }' > /etc/nginx/conf.d/default.conf
 
 # Expose Nginx default port
-EXPOSE 80
+EXPOSE 8080
 
 # Start Nginx server
 CMD ["nginx", "-g", "daemon off;"]

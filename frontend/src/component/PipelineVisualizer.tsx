@@ -5,7 +5,7 @@ import { Scan, FileText, Database, Scale, FileCheck2, Loader2, CheckCircle2 } fr
 const pipelineStages = [
   { id: 1, label: "Running Multimodal OCR Scanning...", icon: Scan },
   { id: 2, label: "Deterministic Indian Legal Parsing & Cosine Chunking...", icon: FileText },
-  { id: 3, label: "Querying Qdrant Vector DB & Redis Policy Cache...", icon: Database },
+  { id: 3, label: "Querying Qdrant and policy database...", icon: Database },
   { id: 4, label: "Batch Reasoning & Automated Policy Redlines (Gemini)...", icon: Scale },
   { id: 5, label: "Compiling Final Audit Report & Storing Knowledge...", icon: FileCheck2 },
 ];

@@ -20,54 +20,11 @@ services:
         fromDatabase:
           name: tata-ai-db
           property: connectionString
-      - key: REDIS_URL
-        fromService:
-          name: tata-ai-redis
-          type: keyvalue
-          property: connectionString
       - key: PYTHON_VERSION
         value: 3.12.0
 
   # --------------------------------------------------
-  # 2. Background worker for queued document processing
-  # --------------------------------------------------
-  - type: worker
-    name: tata-ai-worker
-    runtime: python
-    region: singapore
-    plan: starter
-    buildCommand: "pip install -r backend/requirements.txt && python -m spacy download en_core_web_sm"
-    startCommand: "rq worker document_processing --url $REDIS_URL"
-    envVars:
-      - key: GEMINI_API_KEY
-        fromService:
-          name: tata-ai-backend
-          type: web
-          envVarKey: GEMINI_API_KEY
-      - key: NVIDIA_API_KEY
-        fromService:
-          name: tata-ai-backend
-          type: web
-          envVarKey: NVIDIA_API_KEY
-      - key: JWT_SECRET
-        fromService:
-          name: tata-ai-backend
-          type: web
-          envVarKey: JWT_SECRET
-      - key: DATABASE_URL
-        fromDatabase:
-          name: tata-ai-db
-          property: connectionString
-      - key: REDIS_URL
-        fromService:
-          name: tata-ai-redis
-          type: keyvalue
-          property: connectionString
-      - key: PYTHON_VERSION
-        value: 3.12.0
-
-  # --------------------------------------------------
-  # 3. React SPA Frontend (Static Site)
+  # 2. React SPA Frontend (Static Site)
   # --------------------------------------------------
   - type: web
     name: tata-ai-frontend
@@ -82,16 +39,8 @@ services:
         source: /*
         destination: /index.html
 
-  # --------------------------------------------------
-  # 4. Redis-compatible queue and event store
-  # --------------------------------------------------
-  - type: keyvalue
-    name: tata-ai-redis
-    region: singapore
-    plan: free
-
 # --------------------------------------------------
-# 5. Managed PostgreSQL Database
+# 3. Managed PostgreSQL Database
 # --------------------------------------------------
 databases:
   - name: tata-ai-db

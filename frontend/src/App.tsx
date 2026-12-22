@@ -4,9 +4,10 @@ import { DocumentHistorySidebar } from './component/DocumentHistorySidebar';
 import { DocumentWorkspace } from './component/DocumentWorkspace';
 import { AdminPortal } from './component/AdminPortal';
 import { AuthGate } from './component/AuthGate';
+import { LegalOpsDashboard } from './component/LegalOpsDashboard';
 import { LegalChatWidget } from './component/LegalChatWidget';
 import { API_BASE_URL } from './config/api';
-import { User, Settings, LogOut, X, CheckCircle2, Award, ShieldAlert, FileText, Key } from 'lucide-react';
+import { User, Settings, LogOut, X, CheckCircle2, Award, ShieldAlert, FileText, Key, LayoutDashboard } from 'lucide-react';
 
 // Global Axios Interceptors (Reading from sessionStorage)
 axios.interceptors.request.use((config) => {
@@ -18,7 +19,7 @@ axios.interceptors.request.use((config) => {
 axios.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response && error.response.status === 401) {
+    if (error.response && error.response.status === 401 && sessionStorage.getItem('access_token')) {
       sessionStorage.removeItem('access_token');
       sessionStorage.removeItem('user');
       window.location.reload();
@@ -31,8 +32,7 @@ function App() {
   const [user, setUser] = useState<any>(null);
   const [clickedJobId, setClickedJobId] = useState<string | null>(null);
   
-  // Navigation View State: 'workspace' or 'admin'
-  const [activeView, setActiveView] = useState<'workspace' | 'admin'>('workspace');
+  const [activeView, setActiveView] = useState<'dashboard' | 'workspace' | 'admin'>('dashboard');
   
   // Profile / Settings Modal State
   const [showProfile, setShowProfile] = useState(false);
@@ -132,8 +132,7 @@ function App() {
   const userRole = user?.role || 'Compliance Officer';
   const userBU = user?.businessUnit || user?.business_unit || 'Enterprise Legal';
 
-  // Strict Admin Check
-  const isAdminUser = ['Admin', 'General Counsel', 'Senior Reviewer'].includes(userRole) || userEmail.includes('admin');
+  const isAdminUser = ['Admin', 'General Counsel', 'Senior Reviewer'].includes(userRole);
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#000D1A] text-slate-200 font-sans relative">
@@ -157,32 +156,50 @@ function App() {
               </div>
             </div>
 
-            {/* Admin Portal Switcher */}
-            {isAdminUser && (
-              <div className="flex bg-[#001021] border border-[#002B49] rounded-xl p-1 gap-1">
-                <button 
-                  onClick={() => setActiveView('workspace')}
+            <nav aria-label="Main navigation">
+              <div className="flex flex-wrap bg-[#001021] border border-[#002B49] rounded-xl p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveView('dashboard')}
+                  aria-current={activeView === 'dashboard' ? 'page' : undefined}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
-                    activeView === 'workspace' 
-                      ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87]' 
+                    activeView === 'dashboard'
+                      ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87]'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <LayoutDashboard className="w-3.5 h-3.5" /> Overview
+                </button>
+
+                <button 
+                  type="button"
+                  onClick={() => setActiveView('workspace')}
+                  aria-current={activeView === 'workspace' ? 'page' : undefined}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
+                    activeView === 'workspace'
+                      ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87]'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   <FileText className="w-3.5 h-3.5" /> Workspace
                 </button>
 
-                <button 
-                  onClick={() => setActiveView('admin')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
-                    activeView === 'admin' 
-                      ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87]' 
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <ShieldAlert className="w-3.5 h-3.5" /> Admin Control Portal
-                </button>
+                {isAdminUser && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('admin')}
+                    aria-current={activeView === 'admin' ? 'page' : undefined}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
+                      activeView === 'admin'
+                        ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87]'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5" /> Admin
+                  </button>
+                )}
               </div>
-            )}
+            </nav>
           </div>
 
           <div className="flex items-center gap-4">
@@ -219,7 +236,16 @@ function App() {
 
         {/* View Switch */}
         <div className="flex-1">
-          {activeView === 'admin' && isAdminUser ? (
+          {activeView === 'dashboard' ? (
+            <LegalOpsDashboard
+              userName={userName}
+              onOpenWorkspace={() => setActiveView('workspace')}
+              onSelectDocument={(jobId) => {
+                setClickedJobId(jobId);
+                setActiveView('workspace');
+              }}
+            />
+          ) : activeView === 'admin' && isAdminUser ? (
             <AdminPortal />
           ) : (
             <DocumentWorkspace selectedHistoryJobId={clickedJobId} />
