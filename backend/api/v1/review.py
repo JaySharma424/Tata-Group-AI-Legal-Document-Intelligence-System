@@ -8,21 +8,9 @@ from pydantic import BaseModel, Field
 from backend.database import get_db
 from backend.models import DocumentModel, ClauseModel, AuditLogModel, UserModel
 from backend.api.v1.auth import get_current_user  
+from backend.api.v1.admin_auth import check_is_admin
 
 router = APIRouter()
-
-AUTHORIZED_ADMIN_EMAILS = [
-    "admin@tata.com",
-    "generalcounsel@tata.com",
-    "senior.reviewer@tata.com"
-]
-
-def check_is_admin(user: UserModel) -> bool:
-    """Helper to verify if a user has admin privileges via role or authorized email."""
-    email_lower = user.email.lower() if user.email else ""
-    is_role_admin = user.role in ["Admin", "General Counsel", "Senior Reviewer"]
-    is_email_admin = email_lower in AUTHORIZED_ADMIN_EMAILS
-    return is_role_admin or is_email_admin
 
 # ==================== PYDANTIC SCHEMAS ====================
 

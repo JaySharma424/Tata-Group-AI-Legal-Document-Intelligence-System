@@ -1,9 +1,18 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
+from backend.api.v1.admin_auth import check_is_admin
+from backend.api.v1.auth import get_current_user
+from backend.models import UserModel
 from backend.services.llm_config import get_llm_config, update_llm_config
 
-router = APIRouter()
+def require_admin_user(current_user: UserModel = Depends(get_current_user)) -> UserModel:
+    if not check_is_admin(current_user):
+        raise HTTPException(status_code=403, detail="Administrator access required.")
+    return current_user
+
+
+router = APIRouter(dependencies=[Depends(require_admin_user)])
 
 class LLMConfigRequest(BaseModel):
     api_key: Optional[str] = None
@@ -13,14 +22,11 @@ class LLMConfigRequest(BaseModel):
 @router.get("/admin/llm-config")
 async def get_config():
     config = get_llm_config()
-    # Mask API key for security before returning to UI
     raw_key = config.get("api_key", "")
-    masked_key = f"{raw_key[:6]}...{raw_key[-4:]}" if len(raw_key) > 10 else "****"
     return {
         "status": "success",
         "llm_model": config.get("llm_model", "gemini-2.0-flash-lite"),
         "embedding_model": config.get("embedding_model", "gemini-embedding-001"),
-        "masked_api_key": masked_key,
         "is_configured": bool(raw_key)
     }
 
@@ -32,9 +38,17 @@ async def update_config(req: LLMConfigRequest):
             llm_model=req.llm_model,
             embedding_model=req.embedding_model
         )
-        return {"status": "success", "message": "LLM Settings Updated Successfully!", "data": updated}
+        return {
+            "status": "success",
+            "message": "LLM Settings Updated Successfully!",
+            "data": {
+                "llm_model": updated["llm_model"],
+                "embedding_model": updated["embedding_model"],
+                "is_configured": bool(updated.get("api_key")),
+            },
+        }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to update LLM configuration: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to update LLM configuration.") from e
 
 # =====================================================================
 # 🚀 NEW: DYNAMIC CONNECTION TESTER
@@ -73,4 +87,7 @@ async def test_llm_connection(req: LLMConfigRequest):
         response_text = _test_dynamic_llm_connection(model, key)
         return {"status": "success", "message": f"Successfully connected to {model}!", "response": response_text}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"LLM Connection Failed. Verify your API key for {model}: {str(e)}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"LLM connection failed for {model}. Verify provider access and configuration.",
+        ) from e

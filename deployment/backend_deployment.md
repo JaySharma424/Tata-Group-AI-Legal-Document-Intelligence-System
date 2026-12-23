@@ -123,6 +123,11 @@ Auth Platform, set the OAuth audience to **External** and publish the app to
 **In production** to allow users beyond the configured test-user list. Keep the
 requested scopes limited to `openid`, `email`, and `profile`.
 
+Admin access is enforced by backend roles and an exact email allowlist in
+`backend/api/v1/admin_auth.py`; a display name or email substring containing
+`admin` does not grant privileges. The supplied admin-screen example's
+`legal.admin@tata.com` address is explicitly allowlisted.
+
 ### 2a. Seed and verify Qdrant
 
 The application reads the existing PostgreSQL policy rows and the checked-in
@@ -150,6 +155,12 @@ and the authenticated `/api/v1/monitoring/telemetry` response for Qdrant
 connection status and point count. Re-run the job after approved policy changes.
 The LangGraph dashboard uses sanitized node names, status, duration, and item
 counts persisted to PostgreSQL; it does not send document contents to LangSmith.
+The deployment can use Vertex AI for Gemini embeddings by setting
+`GEMINI_EMBEDDING_PROVIDER=vertexai`, `GOOGLE_CLOUD_PROJECT`, and
+`GOOGLE_CLOUD_LOCATION` on the backend and Qdrant sync job. Grant the runtime
+service account `roles/aiplatform.user` and enable `aiplatform.googleapis.com`.
+This uses Application Default Credentials for embeddings; Vertex AI quotas still
+apply. The regular Gemini API key remains available for document analysis.
 
 ### 3. Build and deploy the frontend
 
@@ -181,6 +192,9 @@ gcloud run services update tata-ai-backend `
 Open the frontend URL and check that the backend health endpoint responds at
 `YOUR_BACKEND_CLOUD_RUN_URL/`. Upload a small test document and confirm that
 processing progress and the final status appear in the app.
+
+For GitHub Actions deployment, configure Workload Identity Federation and the
+repository variables documented in [ci_cd_setup.md](ci_cd_setup.md).
 
 ## Render alternative
 

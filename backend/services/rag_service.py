@@ -47,7 +47,7 @@ class RAGKnowledgeService:
             google_key = db_key
 
         try:
-            self.client = genai.Client(api_key=google_key) if google_key else None
+            self.client = self._create_embedding_client(google_key)
             self.has_api_key = self.client is not None
         except Exception as exc:
             logger.warning("Gemini embedding client initialization failed (%s)", type(exc).__name__)
@@ -69,6 +69,18 @@ class RAGKnowledgeService:
             except Exception as exc:
                 self.qdrant_initialization_error = type(exc).__name__
                 logger.error("Qdrant client initialization failed (%s)", self.qdrant_initialization_error)
+
+    def _create_embedding_client(self, google_key: Optional[str]):
+        self.embedding_provider = os.getenv("GEMINI_EMBEDDING_PROVIDER", "api_key").strip().lower()
+        if self.embedding_provider == "vertexai":
+            project = os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT")
+            location = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1").strip()
+            if not project:
+                raise ValueError("GOOGLE_CLOUD_PROJECT is required for Vertex AI embeddings.")
+            return genai.Client(vertexai=True, project=project, location=location)
+        if self.embedding_provider not in {"api_key", "google"}:
+            raise ValueError("GEMINI_EMBEDDING_PROVIDER must be 'api_key' or 'vertexai'.")
+        return genai.Client(api_key=google_key) if google_key else None
 
     def _fit_vector(self, values: List[float]) -> List[float]:
         vector = list(values[:self.vector_dim])
@@ -124,6 +136,8 @@ class RAGKnowledgeService:
             "collection": self.collection_name,
             "points_count": None,
             "vectors_count": None,
+            "embedding_provider": getattr(self, "embedding_provider", "api_key"),
+            "embedding_configured": bool(self.client),
         }
         if self.qdrant_configuration_incomplete:
             return {**base, "status": "misconfigured"}

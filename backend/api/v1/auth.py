@@ -29,9 +29,8 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
 router = APIRouter()
 
-# Authorized corporate email accounts permitted to hold elevated Admin roles
-# Using shared AUTHORIZED_ADMIN_EMAILS from backend.api.v1.admin_auth
-from backend.api.v1.admin_auth import AUTHORIZED_ADMIN_EMAILS
+# Admin role assignment is centralized and based on exact verified email addresses.
+from backend.api.v1.admin_auth import is_authorized_admin_email, resolve_user_role
 
 # --- Pydantic Schemas ---
 class UserRegister(BaseModel):
@@ -85,6 +84,9 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
             raise credentials_exception
     except JWTError:
         raise credentials_exception
+
+    if is_authorized_admin_email(email) and payload.get("auth_provider") != "google":
+        raise credentials_exception
         
     user = db.query(UserModel).filter(UserModel.email == email).first()
     if user is None or not user.is_active:
@@ -95,18 +97,17 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
 
 @router.post("/register", response_model=Token)
 async def register(user: UserRegister, db: Session = Depends(get_db)):
+    if is_authorized_admin_email(user.email):
+        raise HTTPException(
+            status_code=403,
+            detail="Approved administrator accounts must sign in with Google.",
+        )
+
     existing_user = db.query(UserModel).filter(UserModel.email == user.email).first()
     if existing_user:
         raise HTTPException(status_code=400, detail="Email already registered")
         
-    # SECURITY GUARD: Sanitize requested role to prevent unauthorized privilege escalation
-    assigned_role = user.role
-    if assigned_role in ["Admin", "Senior Reviewer", "General Counsel"]:
-        is_authorized = (
-            user.email.lower() in AUTHORIZED_ADMIN_EMAILS
-        )
-        if not is_authorized:
-            assigned_role = "Compliance Officer"  # Fallback for non-whitelisted emails
+    assigned_role = resolve_user_role(user.email, user.role)
             
     new_user = UserModel(
         email=user.email,
@@ -140,7 +141,12 @@ async def login(user_credentials: OAuth2PasswordRequestForm = Depends(), db: Ses
     user = db.query(UserModel).filter(UserModel.email == user_credentials.username).first()
     if not user or not user.is_active or not verify_password(user_credentials.password, user.password):
         raise HTTPException(status_code=401, detail="Invalid credentials")
-        
+
+    if is_authorized_admin_email(user.email):
+        raise HTTPException(
+            status_code=403,
+            detail="Approved administrator accounts must sign in with Google.",
+        )
     user.last_login = datetime.utcnow()
     db.commit()
     
@@ -202,16 +208,18 @@ async def google_login(request: GoogleLoginRequest, db: Session = Depends(get_db
             full_name=(claims.get("name") or email.split("@", 1)[0]).strip(),
             password=get_password_hash(secrets.token_urlsafe(32)),
             business_unit="Enterprise Legal",
-            role="Compliance Officer",
+            role=resolve_user_role(email, "Compliance Officer", email_verified=True),
         )
         db.add(user)
+    elif is_authorized_admin_email(email) and user.role not in {"Admin", "General Counsel", "Senior Reviewer"}:
+        user.role = "Admin"
 
     user.last_login = datetime.utcnow()
     db.commit()
     db.refresh(user)
 
     access_token = create_access_token(
-        data={"sub": user.email, "role": user.role},
+        data={"sub": user.email, "role": user.role, "auth_provider": "google"},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     return {

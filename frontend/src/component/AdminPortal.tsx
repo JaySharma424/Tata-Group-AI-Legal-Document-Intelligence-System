@@ -43,7 +43,7 @@ export const AdminPortal: React.FC = () => {
   const [selectedLlm, setSelectedLlm] = useState('gemini-3.5-flash');
   const [selectedEmbedding, setSelectedEmbedding] = useState('gemini-embedding-001');
   const [apiKey, setApiKey] = useState('');
-  const [maskedKey, setMaskedKey] = useState('');
+  const [keyConfigured, setKeyConfigured] = useState(false);
   const [configSaving, setConfigSaving] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; msg: string } | null>(null);
@@ -77,7 +77,7 @@ export const AdminPortal: React.FC = () => {
       });
       setSelectedLlm(response.data.llm_model || 'gemini-3.5-flash');
       setSelectedEmbedding(response.data.embedding_model || 'gemini-embedding-001');
-      setMaskedKey(response.data.masked_api_key || '****');
+      setKeyConfigured(Boolean(response.data.is_configured));
     } catch (err) {
       console.error('Failed to load LLM config:', err);
     }
@@ -490,7 +490,7 @@ export const AdminPortal: React.FC = () => {
             </div>
             
             <span className="px-3 py-1 bg-[#001021] border border-[#004B87] text-[#00A3E0] rounded-lg text-xs font-mono font-bold">
-              Active Key: {maskedKey}
+              {keyConfigured ? 'Key configured · value never displayed' : 'No key configured'}
             </span>
           </div>
 
