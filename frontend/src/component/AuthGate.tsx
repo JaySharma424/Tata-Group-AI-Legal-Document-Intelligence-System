@@ -48,6 +48,17 @@ interface AuthProps {
 
 type AuthView = 'login' | 'register' | 'forgot';
 
+const DEFAULT_BUSINESS_UNITS = [
+  'Enterprise Legal',
+  'Compliance & Risk',
+  'Procurement',
+  'Executive Office',
+  'Legal',
+  'Legal & Compliance',
+  'Corporate Strategy',
+  'Enterprise',
+];
+
 export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
   const [view, setView] = useState<AuthView>('login');
   const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
@@ -60,6 +71,7 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [businessUnit, setBusinessUnit] = useState('Enterprise Legal');
+  const [businessUnits, setBusinessUnits] = useState(DEFAULT_BUSINESS_UNITS);
   const [role, setRole] = useState('Compliance Officer'); // Default standard operational role
   
   // Feedback Messages
@@ -82,6 +94,7 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
     try {
       const result = await axios.post(`${API_BASE_URL}/auth/google`, {
         credential: response.credential,
+        business_unit: businessUnit,
       });
       const token = result.data?.access_token;
       const userData = result.data?.user;
@@ -99,7 +112,21 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
     } finally {
       setIsGoogleSigningIn(false);
     }
-  }, [onLoginSuccess]);
+  }, [businessUnit, onLoginSuccess]);
+
+  useEffect(() => {
+    axios.get(`${API_BASE_URL}/auth/business-units`)
+      .then((response) => {
+        const units = response.data?.business_units;
+        if (Array.isArray(units) && units.length > 0) {
+          setBusinessUnits(units);
+          setBusinessUnit((current) => units.includes(current) ? current : units[0]);
+        }
+      })
+      .catch((loadError) => {
+        console.warn('Business-unit list could not be refreshed; using standard options.', loadError);
+      });
+  }, []);
 
   useEffect(() => {
     if (view !== 'login' || !googleClientId) return;
@@ -146,6 +173,7 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
       const formData = new URLSearchParams();
       formData.append('username', email);
       formData.append('password', password);
+      formData.append('business_unit', businessUnit);
       
       const response = await axios.post(`${API_BASE_URL}/auth/login`, formData, {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
@@ -281,6 +309,21 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
           <form onSubmit={handleLoginSubmit} className="space-y-4">
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase mb-1 flex items-center gap-1.5">
+                <Building2 className="w-3.5 h-3.5 text-[#003B73]" /> Business unit
+              </label>
+              <select
+                value={businessUnit}
+                onChange={(e) => setBusinessUnit(e.target.value)}
+                required
+                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#003B73] bg-slate-50 text-slate-900"
+              >
+                {businessUnits.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
+              </select>
+              <p className="mt-1 text-[11px] text-slate-500">Sign in to the workspace assigned to your account.</p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase mb-1 flex items-center gap-1.5">
                 <Mail className="w-3.5 h-3.5 text-[#003B73]" /> Email address
               </label>
               <input 
@@ -413,10 +456,7 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
                   onChange={(e) => setBusinessUnit(e.target.value)}
                   className="w-full px-2 py-2 border border-slate-300 rounded-lg text-xs focus:outline-none bg-slate-50 text-slate-900 font-medium"
                 >
-                  <option value="Enterprise Legal">Enterprise Legal</option>
-                  <option value="Compliance & Risk">Compliance & Risk</option>
-                  <option value="Procurement">Procurement</option>
-                  <option value="Executive Office">Executive Office</option>
+                  {businessUnits.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
                 </select>
               </div>
 

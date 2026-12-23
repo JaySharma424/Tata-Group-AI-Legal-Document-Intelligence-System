@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import axios from 'axios';
 import {
   ShieldCheck, CheckCircle2, AlertTriangle, Eye,
@@ -17,6 +17,9 @@ interface AdminDocRecord {
   review_priority: string;
   created_at: string;
   status: string;
+  processing_status: string;
+  processing_progress: number;
+  processing_message: string;
   ocr_confidence: number;
   page_count: number;
   high_risk_count: number;
@@ -29,6 +32,31 @@ interface AdminDocRecord {
   }>;
 }
 
+interface ProviderStatus {
+  provider: 'nvidia' | 'gemini' | 'openai' | 'claude';
+  llm_model: string;
+  is_configured: boolean;
+  is_active: boolean;
+}
+
+const BUSINESS_UNITS = [
+  'Enterprise Legal',
+  'Compliance & Risk',
+  'Procurement',
+  'Executive Office',
+  'Legal',
+  'Legal & Compliance',
+  'Corporate Strategy',
+  'Enterprise',
+];
+
+const PROVIDER_DEFAULTS = {
+  nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+  gemini: 'gemini-2.0-flash-lite',
+  openai: 'gpt-4o-mini',
+  claude: 'claude-3-5-sonnet-latest',
+};
+
 export const AdminPortal: React.FC = () => {
   // Navigation Tabs: 'documents' | 'llm_settings'
   const [adminTab, setAdminTab] = useState<'documents' | 'llm_settings'>('documents');
@@ -40,8 +68,11 @@ export const AdminPortal: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   
   // LLM Config State
-  const [selectedLlm, setSelectedLlm] = useState('gemini-3.5-flash');
-  const [selectedEmbedding, setSelectedEmbedding] = useState('gemini-embedding-001');
+  const [businessUnits, setBusinessUnits] = useState(BUSINESS_UNITS);
+  const [selectedBusinessUnit, setSelectedBusinessUnit] = useState(BUSINESS_UNITS[0]);
+  const [selectedProvider, setSelectedProvider] = useState<ProviderStatus['provider']>('gemini');
+  const [providerConfigs, setProviderConfigs] = useState<ProviderStatus[]>([]);
+  const [selectedLlm, setSelectedLlm] = useState(PROVIDER_DEFAULTS.gemini);
   const [apiKey, setApiKey] = useState('');
   const [keyConfigured, setKeyConfigured] = useState(false);
   const [configSaving, setConfigSaving] = useState(false);
@@ -69,23 +100,34 @@ export const AdminPortal: React.FC = () => {
     }
   };
 
-  const fetchLlmConfig = async () => {
+  const fetchLlmConfig = useCallback(async () => {
     try {
       const token = sessionStorage.getItem('access_token');
       const response = await axios.get(`${API_BASE_URL}/admin/llm-config`, {
+        params: { business_unit: selectedBusinessUnit },
         headers: { Authorization: `Bearer ${token}` }
       });
-      setSelectedLlm(response.data.llm_model || 'gemini-3.5-flash');
-      setSelectedEmbedding(response.data.embedding_model || 'gemini-embedding-001');
-      setKeyConfigured(Boolean(response.data.is_configured));
+      const configs: ProviderStatus[] = response.data.providers || [];
+      setProviderConfigs(configs);
+      const current = configs.find((item) => item.provider === selectedProvider);
+      setSelectedLlm(current?.llm_model || PROVIDER_DEFAULTS[selectedProvider]);
+      setKeyConfigured(Boolean(current?.is_configured));
     } catch (err) {
       console.error('Failed to load LLM config:', err);
     }
-  };
+  }, [selectedBusinessUnit, selectedProvider]);
 
   useEffect(() => {
     fetchAdminDocuments();
-    fetchLlmConfig();
+    axios.get(`${API_BASE_URL}/auth/business-units`)
+      .then((response) => {
+        const units = response.data?.business_units;
+        if (Array.isArray(units) && units.length > 0) {
+          setBusinessUnits(units);
+          setSelectedBusinessUnit((current) => units.includes(current) ? current : units[0]);
+        }
+      })
+      .catch((error) => console.warn('Business-unit list could not be refreshed.', error));
 
     // 🚀 FIX: Hardcoded 5-second setInterval removed to stop log flooding
     // Switched to event-driven sync
@@ -97,6 +139,10 @@ export const AdminPortal: React.FC = () => {
     };
   }, []);
 
+  useEffect(() => {
+    void fetchLlmConfig();
+  }, [fetchLlmConfig]);
+
   const handleSaveLlmConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setConfigSaving(true);
@@ -105,9 +151,10 @@ export const AdminPortal: React.FC = () => {
     try {
       const token = sessionStorage.getItem('access_token');
       await axios.post(`${API_BASE_URL}/admin/llm-config`, {
+        business_unit: selectedBusinessUnit,
+        provider: selectedProvider,
         api_key: apiKey || undefined,
         llm_model: selectedLlm,
-        embedding_model: selectedEmbedding
       }, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -130,6 +177,8 @@ export const AdminPortal: React.FC = () => {
     try {
       const token = sessionStorage.getItem('access_token');
       const response = await axios.post(`${API_BASE_URL}/admin/llm-config/test`, {
+        business_unit: selectedBusinessUnit,
+        provider: selectedProvider,
         api_key: apiKey || undefined,
         llm_model: selectedLlm
       }, {
@@ -196,7 +245,9 @@ export const AdminPortal: React.FC = () => {
 
   const filteredDocs = documents.filter(doc => {
     const matchesBu = filterBu === 'ALL' || doc.business_unit === filterBu;
-    const matchesStatus = filterStatus === 'ALL' || doc.status === filterStatus;
+    const matchesStatus = filterStatus === 'ALL'
+      || doc.status === filterStatus
+      || doc.processing_status === filterStatus;
     const matchesSearch = doc.file_name.toLowerCase().includes(searchQuery.toLowerCase()) || 
                           doc.uploader_email.toLowerCase().includes(searchQuery.toLowerCase());
     return matchesBu && matchesStatus && matchesSearch;
@@ -318,9 +369,7 @@ export const AdminPortal: React.FC = () => {
                 className="bg-[#001021] border border-[#002B49] rounded-xl px-3 py-2 text-xs text-slate-300 outline-none"
               >
                 <option value="ALL">All Business Units</option>
-                <option value="Procurement">Procurement</option>
-                <option value="Legal">Legal & Compliance</option>
-                <option value="Corporate Strategy">Corporate Strategy</option>
+                {businessUnits.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
               </select>
 
               <select 
@@ -329,6 +378,10 @@ export const AdminPortal: React.FC = () => {
                 className="bg-[#001021] border border-[#002B49] rounded-xl px-3 py-2 text-xs text-slate-300 outline-none"
               >
                 <option value="ALL">All Statuses</option>
+                <option value="QUEUED">Queued</option>
+                <option value="PROCESSING">Processing</option>
+                <option value="COMPLETED">Completed</option>
+                <option value="FAILED">Failed</option>
                 <option value="PENDING_REVIEW">Pending Review</option>
                 <option value="ACCEPT">Accepted</option>
                 <option value="REJECT">Rejected</option>
@@ -378,6 +431,7 @@ export const AdminPortal: React.FC = () => {
                   ) : (
                     filteredDocs.map((doc) => {
                       const statusStr = doc.status || 'PENDING';
+                      const processingStatus = doc.processing_status || 'QUEUED';
                       const isAccepted = statusStr.includes('ACCEPT');
                       const isRejected = statusStr.includes('REJECT');
                       const isManual = statusStr.includes('MANUAL');
@@ -419,14 +473,21 @@ export const AdminPortal: React.FC = () => {
                           </td>
 
                           <td className="p-4 text-center">
-                            <span className={`px-2.5 py-1 rounded-md text-[10px] font-black uppercase tracking-wider border ${
+                            <div className={`px-2.5 py-1 rounded-md text-[10px] font-black uppercase tracking-wider border inline-block ${
+                              processingStatus === 'COMPLETED' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' :
+                              processingStatus === 'FAILED' ? 'bg-rose-500/10 text-rose-400 border-rose-500/30' :
+                              'bg-sky-500/10 text-sky-300 border-sky-500/30'
+                            }`} title={doc.processing_message || ''}>
+                              {processingStatus} {processingStatus !== 'COMPLETED' && processingStatus !== 'FAILED' ? `· ${doc.processing_progress || 0}%` : ''}
+                            </div>
+                            <div className={`mt-1 px-2.5 py-1 rounded-md text-[10px] font-black uppercase tracking-wider border inline-block ${
                               isAccepted ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' :
                               isRejected ? 'bg-rose-500/10 text-rose-400 border-rose-500/30' :
                               isManual ? 'bg-purple-500/10 text-purple-400 border-purple-500/30' :
                               'bg-amber-500/10 text-amber-400 border-amber-500/30'
                             }`}>
-                              {statusStr}
-                            </span>
+                              Review: {statusStr}
+                            </div>
                           </td>
 
                           <td className="p-4 text-center">
@@ -485,7 +546,7 @@ export const AdminPortal: React.FC = () => {
                 <Cpu className="w-5 h-5 text-[#00A3E0]" /> LLM Provider & Key Management
               </h2>
               <p className="text-xs text-slate-400 mt-1">
-                Configure runtime LLM model selection and update API keys dynamically for RAG reasoning and evaluations.
+                Configure the active extraction provider and a separate encrypted key for each business unit.
               </p>
             </div>
             
@@ -496,78 +557,84 @@ export const AdminPortal: React.FC = () => {
 
           <form onSubmit={handleSaveLlmConfig} className="space-y-6">
             
-            {/* Model Selection Dropdown */}
-            <div className="space-y-2">
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-                <Sliders className="w-4 h-4 text-[#00A3E0]" /> Primary LLM Reasoning Engine
-              </label>
-              <select 
-                value={selectedLlm} 
-                onChange={(e) => setSelectedLlm(e.target.value)}
-                className="w-full bg-[#001021] border border-[#002B49] rounded-xl p-3 text-sm text-white focus:border-[#00A3E0] outline-none font-medium cursor-pointer"
-              >
-                <optgroup label="NVIDIA NIM (Enterprise Endpoints)">
-                  <option value="nvidia/nemotron-3.5-lightning-30b-a3b">NVIDIA Nemotron 3.5 Lightning 30B (Free Endpoint)</option>
-                  <option value="nvidia/llama-3.1-nemotron-70b-instruct">Llama-3.1-Nemotron 70B (Instruct)</option>
-                  <option value="meta/llama-3.1-405b-instruct">NVIDIA Hosted: Llama 3.1 405B</option>
-                  <option value="meta/llama-3.1-70b-instruct">NVIDIA Hosted: Llama 3.1 70B</option>
-                  <option value="mistralai/mixtral-8x22b-instruct-v0.1">NVIDIA Hosted: Mixtral 8x22B</option>
-                </optgroup>
-                <optgroup label="Google DeepMind Models">
-                  <option value="gemini-3.5-flash">Gemini 3.5 Flash (Fastest • High Accuracy)</option>
-                  <option value="gemini-3.6-flash">Gemini 3.6 Flash (Updated Reasoning)</option>
-                  <option value="gemini-2.5-pro">Gemini 2.5 Pro (Deep Context Analysis)</option>
-                </optgroup>
-                <optgroup label="OpenAI Models">
-                  <option value="gpt-4o">GPT-4o (Omni Multimodal)</option>
-                  <option value="gpt-4-turbo">GPT-4 Turbo (Large Context)</option>
-                </optgroup>
-                <optgroup label="Anthropic Claude Models">
-                  <option value="claude-3-5-sonnet-20240620">Claude 3.5 Sonnet (Best Reasoning)</option>
-                  <option value="claude-3-opus-20240229">Claude 3 Opus (Highly Complex Tasks)</option>
-                </optgroup>
-                <optgroup label="Groq (Ultra-Fast Open Source)">
-                  <option value="llama-3.1-70b-versatile">Groq: Llama 3.1 70B</option>
-                  <option value="mixtral-8x7b-32768">Groq: Mixtral 8x7B</option>
-                </optgroup>
-              </select>
-              <p className="text-[11px] text-slate-500 font-mono">
-                This engine executes clause extraction, risk evaluation, and chat assistant responses.
-              </p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
+                  Business unit
+                </label>
+                <select
+                  value={selectedBusinessUnit}
+                  onChange={(event) => setSelectedBusinessUnit(event.target.value)}
+                  className="w-full bg-[#001021] border border-[#002B49] rounded-xl p-3 text-sm text-white focus:border-[#00A3E0] outline-none"
+                >
+                  {businessUnits.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
+                </select>
+              </div>
+              <div className="space-y-2">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
+                  AI provider
+                </label>
+                <select
+                  value={selectedProvider}
+                  onChange={(event) => {
+                    const value = event.target.value as ProviderStatus['provider'];
+                    setSelectedProvider(value);
+                    setSelectedLlm(PROVIDER_DEFAULTS[value]);
+                    setApiKey('');
+                    setTestResult(null);
+                  }}
+                  className="w-full bg-[#001021] border border-[#002B49] rounded-xl p-3 text-sm text-white focus:border-[#00A3E0] outline-none"
+                >
+                  <option value="nvidia">NVIDIA NIM</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="claude">Anthropic Claude</option>
+                </select>
+              </div>
             </div>
 
-            {/* Embedding Model Dropdown */}
+            <div className="flex flex-wrap gap-2">
+              {providerConfigs.map((config) => (
+                <span
+                  key={config.provider}
+                  className={`rounded-lg border px-2.5 py-1 text-[10px] font-bold uppercase ${
+                    config.is_active
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border-[#002B49] bg-[#001021] text-slate-400'
+                  }`}
+                >
+                  {config.provider}: {config.is_active ? 'active' : config.is_configured ? 'saved' : 'not configured'}
+                </span>
+              ))}
+            </div>
+
             <div className="space-y-2">
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-                <Activity className="w-4 h-4 text-[#00A3E0]" /> Vector Embedding Model
+                <Sliders className="w-4 h-4 text-[#00A3E0]" /> Provider model
               </label>
-              <select 
-                value={selectedEmbedding} 
-                onChange={(e) => setSelectedEmbedding(e.target.value)}
-                className="w-full bg-[#001021] border border-[#002B49] rounded-xl p-3 text-sm text-white focus:border-[#00A3E0] outline-none font-medium cursor-pointer"
-              >
-                <option value="gemini-embedding-001">gemini-embedding-001 (768-dim Vector)</option>
-                <option value="text-embedding-004">text-embedding-004 (Standard Google Vector)</option>
-              </select>
-              <p className="text-[11px] text-slate-500 font-mono">
-                Used to index and retrieve knowledge base policy vectors from Qdrant DB. (Keep as-is to prevent vector dimension errors).
-              </p>
+              <input
+                type="text"
+                value={selectedLlm}
+                onChange={(event) => setSelectedLlm(event.target.value)}
+                required
+                className="w-full bg-[#001021] border border-[#002B49] rounded-xl p-3 text-sm text-white focus:border-[#00A3E0] outline-none font-mono"
+              />
             </div>
 
             {/* Custom API Key Input */}
             <div className="space-y-2">
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-                <Key className="w-4 h-4 text-[#00A3E0]" /> Provider API Key (Google, OpenAI, Anthropic, or Groq)
+                <Key className="w-4 h-4 text-[#00A3E0]" /> {selectedProvider} API key
               </label>
               <input 
                 type="password" 
                 value={apiKey} 
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder="Enter new API key (Leave blank to keep existing key)"
+                placeholder="Paste key; leave blank to keep this provider's saved key"
                 className="w-full bg-[#001021] border border-[#002B49] rounded-xl p-3 text-sm text-white focus:border-[#00A3E0] outline-none font-mono placeholder:text-slate-600"
               />
               <p className="text-[11px] text-slate-500 font-mono">
-                Updating this key will dynamically update your backend without restarting the Render instance. Ensure the key matches the selected model provider.
+                Keys are encrypted before storage. Saving this provider activates it for {selectedBusinessUnit}; other saved provider keys remain available.
               </p>
             </div>
 

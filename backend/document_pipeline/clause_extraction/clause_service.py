@@ -1,63 +1,22 @@
-import os
 import json
 import re
 from dotenv import load_dotenv
 
 load_dotenv()
 
-from PIL import Image, PngImagePlugin
 from backend.services.rag_service import RAGKnowledgeService
 from backend.document_pipeline.normalization.normalization_service import ClauseNormalizationService
 from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService
-from backend.services.llm_config import get_llm_config
+from backend.services.llm_config import create_chat_model, get_llm_config
 
 # =====================================================================
 # 🚀 NEW: DYNAMIC LLM ROUTER
 # =====================================================================
-def _invoke_dynamic_llm(prompt: str, model_name: str, api_key: str) -> str:
-    """Dynamically routes tasks while strictly isolating provider API keys."""
-    import os
-    model_lower = model_name.lower()
-    
-    # 1. NVIDIA ROUTING
-    if "nvidia" in model_lower or "nemotron" in model_lower:
-        from langchain_nvidia_ai_endpoints import ChatNVIDIA
-        return ChatNVIDIA(model=model_name, api_key=api_key, temperature=0).invoke(prompt).content
-        
-    # 2. OPENAI ROUTING
-    elif "gpt" in model_lower:
-        from langchain_openai import ChatOpenAI
-        return ChatOpenAI(model=model_name, api_key=api_key, temperature=0).invoke(prompt).content
-        
-    # 3. ANTHROPIC ROUTING
-    elif "claude" in model_lower:
-        from langchain_anthropic import ChatAnthropic
-        return ChatAnthropic(model=model_name, api_key=api_key, temperature=0).invoke(prompt).content
-        
-    # 4. GROQ ROUTING (For open-source Llama/Mixtral)
-    elif "llama" in model_lower or "mixtral" in model_lower or "mistral" in model_lower:
-        # If user passed an NVIDIA key, route open-source models to NVIDIA NIM instead of Groq
-        if api_key.startswith("nvapi-"):
-            from langchain_nvidia_ai_endpoints import ChatNVIDIA
-            return ChatNVIDIA(model=model_name, api_key=api_key, temperature=0).invoke(prompt).content
-        else:
-            from langchain_groq import ChatGroq
-            return ChatGroq(model=model_name, api_key=api_key, temperature=0).invoke(prompt).content
-            
-    # 5. GEMINI ROUTING (DEFAULT FALLBACK)
-    else:
-        from langchain_google_genai import ChatGoogleGenerativeAI
-        # 🛑 CRITICAL ISOLATION: Never send an NVIDIA or OpenAI key to Gemini.
-        # Force the fallback to use the hardcoded Google API key from Render Environment.
-        google_key = os.getenv("GEMINI_API_KEY") 
-        if not google_key and not api_key.startswith("nvapi-") and not api_key.startswith("sk-"):
-            google_key = api_key
-            
-        response = ChatGoogleGenerativeAI(model=model_name, google_api_key=google_key, temperature=0).invoke(prompt)
-        # Handle both string and list responses from newer langchain versions
-        if isinstance(response, list):
-            return str(response[0]) if response else ""
-        return str(response.content) if hasattr(response, "content") else str(response)
+def _invoke_dynamic_llm(prompt: str, provider: str, model_name: str, api_key: str) -> str:
+    response = create_chat_model(provider, model_name, api_key).invoke(prompt)
+    if isinstance(response.content, str):
+        return response.content
+    return json.dumps(response.content)
 # =====================================================================
 
 class ClauseService:
@@ -106,12 +65,12 @@ class ClauseService:
         retrieved_references = self.rag_service.semantic_search(ocr_text, top_k=5)
         rag_context_str = json.dumps(retrieved_references, indent=2)
 
-        config = get_llm_config()
-        api_key = config.get("api_key") or os.getenv("GEMINI_API_KEY", "")
-        selected_llm = config.get("llm_model", "gemini-2.0-flash-lite")
-        
-        # Priority fallback chain - Ordered by: user preference -> NVIDIA (best free tier for legal) -> Gemini flash-lite (fast) -> Gemini flash (fallback)
-        model_candidates = [selected_llm, "nvidia/nemotron-3-ultra", "gemini-2.0-flash-lite", "gemini-2.0-flash"]
+        config = get_llm_config(business_unit)
+        api_key = config.get("api_key", "")
+        selected_llm = config.get("llm_model", "")
+        provider = config.get("provider", "")
+        if not api_key or not selected_llm or not provider:
+            raise RuntimeError(f"No active extraction provider is configured for {business_unit}.")
 
         prompt = f"""
         You are Aadhya, an expert Enterprise Legal Intelligence AI for Tata Group.
@@ -135,46 +94,14 @@ class ClauseService:
         {ocr_text}
         """
 
-        raw_clauses = []
-        for model_name in model_candidates:
-            try:
-                # 🛑 SAFETY GUARD: If processing an image, force Gemini Vision Model
-                if file_path and os.path.exists(file_path) and file_path.lower().endswith(('.png', '.jpg', '.jpeg', '.webp')):
-                    from google import genai as google_genai
-                    client = google_genai.Client(api_key=api_key)
-                    response = client.models.generate_content(
-                        model="gemini-2.0-flash-lite",
-                        contents=[Image.open(file_path), prompt]
-                    )
-                    raw_text = response.text.strip()
-                else:
-                    # ✅ Text document: Route to user's selected Nvidia/OpenAI model
-                    raw_text = _invoke_dynamic_llm(prompt, model_name, api_key).strip()
-
-                match = re.search(r'\[.*\]', raw_text, re.DOTALL)
-                if match:
-                    json_str = match.group(0)
-                    parsed_clauses = json.loads(json_str)
-
-                    if isinstance(parsed_clauses, list) and len(parsed_clauses) > 0:
-                        raw_clauses = parsed_clauses
-                        print(f"✅ Successfully extracted {len(raw_clauses)} clauses using model: {model_name}")
-                        break  # STOP cascade on first success
-
-            except Exception as e:
-                error_str = str(e)
-                # Only skip model if it's a SERIOUS error (invalid key, model not found, auth error)
-                # Don't skip for rate limits (429) - those are temporary
-                if any(serious in error_str for serious in ["INVALID_ARGUMENT", "API_KEY_INVALID", "NOT_FOUND", "PERMISSION_DENIED", "UNAUTHENTICATED", "model not found", "does not exist"]):
-                    print(f"❌ Model {model_name} has serious error, skipping: {e}")
-                    continue
-                # For rate limits (429) and other transient errors, log but continue to next model
-                print(f"⚠️ Model {model_name} transient error, trying next: {e}")
-                continue
-
-        if not raw_clauses:
-            print("All cloud models failed or rate limited. Executing local fallback evaluation.")
-            raw_clauses = self._dynamic_fallback_evaluation(ocr_text, user_role)
+        raw_text = _invoke_dynamic_llm(prompt, provider, selected_llm, api_key).strip()
+        match = re.search(r'\[.*\]', raw_text, re.DOTALL)
+        if not match:
+            raise RuntimeError("The configured provider returned no valid clause JSON.")
+        raw_clauses = json.loads(match.group(0))
+        if not isinstance(raw_clauses, list) or not raw_clauses:
+            raise RuntimeError("The configured provider returned no clauses.")
+        print(f"Successfully extracted {len(raw_clauses)} clauses using {provider}:{selected_llm}.")
 
         normalized_clauses = self.normalization_service.normalize_clauses(raw_clauses)
         final_evaluated_clauses = self.reasoning_service.evaluate_risk_and_reasoning(

@@ -1,49 +1,8 @@
 import json
-import os
 import re
 import ast
 from typing import Any, Dict, List
-from backend.services.llm_config import get_llm_config
-
-
-def _invoke_dynamic_llm(prompt: str, model_name: str, api_key: str) -> str:
-    nvidia_env_key = os.getenv("NVIDIA_API_KEY")
-
-    if api_key.startswith("nvapi-") or (nvidia_env_key and nvidia_env_key.startswith("nvapi-")):
-        active_key = api_key if api_key.startswith("nvapi-") else nvidia_env_key
-        from langchain_nvidia_ai_endpoints import ChatNVIDIA
-        return ChatNVIDIA(
-            model="nvidia/nemotron-3-ultra-550b-a55b",
-            api_key=active_key,
-            temperature=0,
-            max_tokens=5000,
-            timeout=25
-        ).invoke(prompt).content
-
-    elif api_key.startswith("gsk_") or os.getenv("GROQ_API_KEY"):
-        active_key = api_key if api_key.startswith("gsk_") else os.getenv("GROQ_API_KEY")
-        from langchain_groq import ChatGroq
-        return ChatGroq(model="llama-3.3-70b-versatile", api_key=active_key, temperature=0, max_retries=1).invoke(prompt).content
-
-    else:
-        from langchain_google_genai import ChatGoogleGenerativeAI
-        target_model = model_name if "gemini" in model_name.lower() else "gemini-1.5-flash"
-        try:
-            response = ChatGoogleGenerativeAI(model=target_model, google_api_key=api_key, temperature=0, max_retries=0).invoke(prompt)
-            if isinstance(response, list):
-                return str(response[0]) if response else ""
-            return str(response.content) if hasattr(response, "content") else str(response)
-        except Exception as e:
-            if ("429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) or "410" in str(e)) and nvidia_env_key:
-                from langchain_nvidia_ai_endpoints import ChatNVIDIA
-                return ChatNVIDIA(
-                    model="meta/llama-3.3-70b-instruct",
-                    api_key=nvidia_env_key,
-                    temperature=0,
-                    max_tokens=3000,
-                    timeout=25
-                ).invoke(prompt).content
-            raise e
+from backend.services.llm_config import create_chat_model, get_llm_config
 
 
 def robust_json_harvester(raw_text: str) -> List[Dict[str, Any]]:
@@ -90,9 +49,10 @@ class LegalReasoningService:
         if not normalized_clauses:
             return []
 
-        config = get_llm_config()
-        api_key = config.get("api_key", "") or os.getenv("NVIDIA_API_KEY") or os.getenv("GEMINI_API_KEY") or ""
-        selected_llm = "meta/llama-3.3-70b-instruct"
+        config = get_llm_config(business_unit)
+        api_key = config.get("api_key", "")
+        selected_llm = config.get("llm_model", "")
+        provider = config.get("provider", "")
 
         clauses_context = []
         for idx, c in enumerate(normalized_clauses, start=1):
@@ -132,50 +92,21 @@ Return ONLY a valid JSON array of objects with these exact keys:
 ["clause_type", "extracted_text", "confidence_score", "risk_level", "risk_rationale", "involved_party", "rag_reference_used", "page_reference", "obligation_owner", "recommended_action", "proposed_redline"]
 """
 
-        if api_key:
-            try:
-                raw_output = _invoke_dynamic_llm(prompt, selected_llm, api_key)
-                parsed = robust_json_harvester(raw_output)
-                valid = [
-                    item for item in parsed
-                    if isinstance(item, dict) and "clause_type" in item and "extracted_text" in item
-                ]
-                if valid:
-                    return valid
-            except Exception as e:
-                print(f"[WARN] LLM evaluation error: {e}")
+        if not api_key or not selected_llm or not provider:
+            raise RuntimeError(f"No active extraction provider is configured for {business_unit}.")
 
-        # Grounded Fallback: Inherits true taxonomy risk level directly from Knowledge Base
-        fallback_results = []
-        for c in normalized_clauses:
-            ref_id = c.get("rag_reference_used") or "MISSING-POLICY"
-            policy_text = c.get("matched_policy_text") or "Standard enterprise contracting guidelines."
-            derived_type = c.get("clause_type") or "General Provision"
-            score = float(c.get("confidence_score", 0.50))
-            level = c.get("taxonomy_risk") or ("HIGH" if ref_id == "MISSING-POLICY" or score < 0.20 else "LOW")
+        try:
+            response = create_chat_model(provider, selected_llm, api_key).invoke(prompt)
+        except Exception as exc:
+            print(f"[WARN] LLM evaluation failed for {provider} ({type(exc).__name__}).")
+            raise RuntimeError(f"LLM evaluation failed for {provider}.") from exc
 
-            if level == "HIGH":
-                action = "Negotiate Amendment (High Policy Deviation)"
-                rationale = f"Policy Deviation [{ref_id}]: Term conflicts with mandatory Tata compliance rules for '{derived_type}'. Policy: {policy_text[:120]}..."
-            elif level == "MEDIUM":
-                action = "Procurement Review Required"
-                rationale = f"Policy Reference [{ref_id}]: Non-standard commercial term detected under '{derived_type}'. Policy: {policy_text[:120]}..."
-            else:
-                action = "Accept Standard Provision"
-                rationale = f"Policy Reference [{ref_id}]: Provision adheres to approved enterprise standard for '{derived_type}'."
-
-            fallback_results.append({
-                "clause_type": derived_type,
-                "extracted_text": c.get("extracted_text", ""),
-                "confidence_score": score,
-                "risk_level": level,
-                "risk_rationale": rationale,
-                "involved_party": "Tata Group & Counterparty",
-                "rag_reference_used": ref_id,
-                "page_reference": str(c.get("page_reference", "1")),
-                "obligation_owner": "Legal & Procurement Desk",
-                "recommended_action": action,
-                "proposed_redline": None,
-            })
-
-        return fallback_results
+        raw_output = response.content if isinstance(response.content, str) else json.dumps(response.content)
+        parsed = robust_json_harvester(raw_output)
+        valid = [
+            item for item in parsed
+            if isinstance(item, dict) and "clause_type" in item and "extracted_text" in item
+        ]
+        if not valid:
+            raise RuntimeError(f"The configured {provider} model returned no valid clause analysis.")
+        return valid

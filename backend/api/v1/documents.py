@@ -3,14 +3,17 @@ import uuid
 import base64
 import asyncio
 import json
+from datetime import timedelta
 from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, UploadFile, File, Form, HTTPException, Depends, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import FileResponse
+from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from backend.database import SessionLocal, get_db
 from backend.models import DocumentModel, ClauseModel, AuditLogModel, PipelineEventModel, UserModel
-from backend.api.v1.auth import get_current_user
+from backend.api.v1.auth import ALGORITHM, SECRET_KEY, create_access_token, get_current_user
+from backend.api.v1.admin_auth import check_is_admin
 from backend.services.llm_config import get_llm_config
 from backend.document_pipeline.reporting.docx_remediation_service import DocxRemediationService
 from backend.document_pipeline.reporting.report_service import ReportService
@@ -73,6 +76,58 @@ def load_pipeline_events(job_id: str, after_id: int) -> list:
     finally:
         db.close()
 
+
+def _get_accessible_document(db: Session, job_id: str, current_user: UserModel) -> DocumentModel:
+    doc = db.query(DocumentModel).filter(DocumentModel.job_id == job_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if (
+        not check_is_admin(current_user)
+        and (doc.business_unit or "").strip().casefold()
+        != (current_user.business_unit or "").strip().casefold()
+    ):
+        raise HTTPException(status_code=403, detail="This document belongs to another business unit.")
+    return doc
+
+
+def _pipeline_status(db: Session, job_id: str) -> dict:
+    latest_event = (
+        db.query(PipelineEventModel)
+        .filter(PipelineEventModel.job_id == job_id)
+        .order_by(PipelineEventModel.id.desc())
+        .first()
+    )
+    if not latest_event:
+        return {
+            "processing_status": "QUEUED",
+            "processing_step": "QUEUED",
+            "processing_stage": 0,
+            "processing_progress": 0,
+            "processing_message": "Waiting for processing to start.",
+        }
+    processing_status = latest_event.step if latest_event.step in {"COMPLETED", "FAILED"} else "PROCESSING"
+    return {
+        "processing_status": processing_status,
+        "processing_step": latest_event.step,
+        "processing_stage": latest_event.stage,
+        "processing_progress": latest_event.progress,
+        "processing_message": latest_event.message,
+    }
+
+
+@router.get("/llm-config")
+async def get_business_unit_llm_status(
+    current_user: UserModel = Depends(get_current_user),
+):
+    config = get_llm_config(current_user.business_unit)
+    return {
+        "business_unit": current_user.business_unit,
+        "provider": config.get("provider", ""),
+        "llm_model": config.get("llm_model", ""),
+        "is_configured": bool(config.get("api_key")),
+    }
+
+
 # ---------------------------------------------------------
 # REAL-TIME WEBSOCKET STREAMING GATEWAY
 # ---------------------------------------------------------
@@ -80,6 +135,35 @@ def load_pipeline_events(job_id: str, after_id: int) -> list:
 async def websocket_pipeline_endpoint(websocket: WebSocket, job_id: str):
     """Streams persisted pipeline events to the document workspace."""
     await websocket.accept()
+    ticket = websocket.query_params.get("ticket", "")
+    try:
+        claims = jwt.decode(ticket, SECRET_KEY, algorithms=[ALGORITHM])
+    except JWTError:
+        await websocket.close(code=4401)
+        return
+    if claims.get("scope") != "document-stream" or claims.get("job_id") != job_id:
+        await websocket.close(code=4403)
+        return
+
+    db = SessionLocal()
+    try:
+        user = db.query(UserModel).filter(UserModel.email == claims.get("sub")).first()
+        doc = db.query(DocumentModel).filter(DocumentModel.job_id == job_id).first()
+        if (
+            not user
+            or not user.is_active
+            or not doc
+            or (
+                not check_is_admin(user)
+                and (doc.business_unit or "").strip().casefold()
+                != (user.business_unit or "").strip().casefold()
+            )
+        ):
+            await websocket.close(code=4403)
+            return
+    finally:
+        db.close()
+
     last_event_id = 0
     try:
         while True:
@@ -93,6 +177,25 @@ async def websocket_pipeline_endpoint(websocket: WebSocket, job_id: str):
             await asyncio.sleep(0.5)
     except WebSocketDisconnect:
         return
+
+
+@router.post("/{job_id}/stream-ticket")
+async def create_document_stream_ticket(
+    job_id: str,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _get_accessible_document(db, job_id, current_user)
+    ticket = create_access_token(
+        {
+            "sub": current_user.email,
+            "scope": "document-stream",
+            "job_id": job_id,
+        },
+        expires_delta=timedelta(minutes=5),
+    )
+    return {"ticket": ticket}
+
 
 # ---------------------------------------------------------
 # DOCUMENT UPLOAD & INGESTION
@@ -111,9 +214,19 @@ async def upload_document(
     current_user: UserModel = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    active_config = get_llm_config()
+    if business_unit.strip().casefold() != current_user.business_unit.strip().casefold():
+        raise HTTPException(status_code=403, detail="Documents can only be uploaded to your business unit.")
+
+    business_unit = current_user.business_unit
+    active_config = get_llm_config(business_unit)
     active_key = active_config.get("api_key", "")
-    active_model = active_config.get("llm_model", "gemini-3.5-flash")
+    if not active_key:
+        raise HTTPException(
+            status_code=503,
+            detail=f"No active extraction provider is configured for {business_unit}. Contact your administrator.",
+        )
+    active_model = active_config.get("llm_model", "")
+    active_provider = active_config.get("provider", "")
 
     job_id = str(uuid.uuid4())
     contents = await file.read()
@@ -134,8 +247,8 @@ async def upload_document(
         confidentiality_level=sanitize_text(confidentiality_level),
         review_priority=sanitize_text(review_priority),
         uploaded_by=current_user.email,
-        llm_model_used=active_model,
-        api_key_masked=f"...{active_key[-4:]}" if len(active_key) > 4 else "...N/A",
+        llm_model_used=f"{active_provider}:{active_model}",
+        api_key_masked="Configured",
         ocr_confidence=0.0,
         pages=0,
         entities_detected=0,
@@ -160,43 +273,52 @@ async def upload_document(
     }
 
 @router.get("/status/{job_id}")
-async def get_document_status(job_id: str, db: Session = Depends(get_db)):
-    doc = db.query(DocumentModel).filter(DocumentModel.job_id == job_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Document not found")
-    
-    latest_event = (
-        db.query(PipelineEventModel)
-        .filter(PipelineEventModel.job_id == job_id)
-        .order_by(PipelineEventModel.id.desc())
-        .first()
-    )
-    if latest_event and latest_event.step == "COMPLETED":
+async def get_document_status(
+    job_id: str,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    doc = _get_accessible_document(db, job_id, current_user)
+    pipeline = _pipeline_status(db, job_id)
+    processing_status = pipeline["processing_status"]
+    if processing_status == "COMPLETED":
         status_value = "completed"
-    elif latest_event and latest_event.step == "FAILED":
+    elif processing_status == "FAILED":
         status_value = "failed"
     else:
-        status_value = "completed" if getattr(doc, "ocr_confidence", 0.0) > 0.0 else "processing"
+        status_value = "processing"
     return {
         "job_id": doc.job_id,
         "status": status_value,
         "filename": doc.filename,
         "ocr_confidence": doc.ocr_confidence,
-        "stage": latest_event.stage if latest_event else 0,
-        "step": latest_event.step if latest_event else "QUEUED",
-        "progress": latest_event.progress if latest_event else 0,
-        "message": latest_event.message if latest_event else "Waiting for processing to start.",
+        "stage": pipeline["processing_stage"],
+        "step": pipeline["processing_step"],
+        "progress": pipeline["processing_progress"],
+        "message": pipeline["processing_message"],
     }
 
 @router.get("/history")
 async def get_document_history(current_user: UserModel = Depends(get_current_user), db: Session = Depends(get_db)):
     query = db.query(DocumentModel)
-    if current_user.role != "Admin":
-        query = query.filter(DocumentModel.uploaded_by == current_user.email)
+    if not check_is_admin(current_user):
+        query = query.filter(DocumentModel.business_unit == current_user.business_unit)
     
     documents = query.order_by(DocumentModel.created_at.desc()).all()
-    return [
-        {
+    result = []
+    for doc in documents:
+        pipeline = _pipeline_status(db, doc.job_id)
+        review_status = doc.review_status or "PENDING_REVIEW"
+        if review_status == "PENDING_REVIEW":
+            latest_audit = (
+                db.query(AuditLogModel)
+                .filter(AuditLogModel.job_id == doc.job_id)
+                .order_by(AuditLogModel.timestamp.desc())
+                .first()
+            )
+            if latest_audit:
+                review_status = latest_audit.action
+        result.append({
             "job_id": doc.job_id,
             "filename": doc.filename,
             "business_unit": doc.business_unit,
@@ -208,22 +330,27 @@ async def get_document_history(current_user: UserModel = Depends(get_current_use
             "entities_detected": doc.entities_detected,
             "created_at": doc.created_at.isoformat() if doc.created_at else None,
             "llm_model_used": doc.llm_model_used,
-            "api_key_masked": doc.api_key_masked,
+            "api_key_masked": "Configured" if doc.api_key_masked else "Not configured",
+            "processing_status": pipeline["processing_status"],
+            "processing_progress": pipeline["processing_progress"],
+            "processing_message": pipeline["processing_message"],
+            "review_status": review_status,
             "ragas_scores": {
                 "faithfulness": doc.ragas_faithfulness or 0.0,
                 "answer_relevancy": doc.ragas_answer_relevancy or 0.0,
                 "context_precision": doc.ragas_context_precision or 0.0,
                 "context_recall": doc.ragas_context_recall or 0.0
             }
-        }
-        for doc in documents
-    ]
+        })
+    return result
 
 @router.get("/{document_id}")
-async def get_document_details(document_id: str, db: Session = Depends(get_db)):
-    doc = db.query(DocumentModel).filter(DocumentModel.job_id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Document not found")
+async def get_document_details(
+    document_id: str,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    doc = _get_accessible_document(db, document_id, current_user)
 
     clauses = db.query(ClauseModel).filter(ClauseModel.job_id == document_id).all()
 
@@ -237,7 +364,7 @@ async def get_document_details(document_id: str, db: Session = Depends(get_db)):
             "ocr_confidence": doc.ocr_confidence,
             "pages_processed": doc.pages,
             "llm_model_used": doc.llm_model_used,
-            "api_key_masked": doc.api_key_masked,
+            "api_key_masked": "Configured" if doc.api_key_masked else "Not configured",
             "ragas_faithfulness": doc.ragas_faithfulness,
             "ragas_answer_relevancy": doc.ragas_answer_relevancy,
             "ragas_context_precision": doc.ragas_context_precision,
@@ -264,10 +391,12 @@ async def get_document_details(document_id: str, db: Session = Depends(get_db)):
     }
 
 @router.get("/{job_id}/export-remediation-docx")
-async def export_remediation_docx(job_id: str, db: Session = Depends(get_db)):
-    doc = db.query(DocumentModel).filter(DocumentModel.job_id == job_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Document not found.")
+async def export_remediation_docx(
+    job_id: str,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    doc = _get_accessible_document(db, job_id, current_user)
     clauses = db.query(ClauseModel).filter(ClauseModel.job_id == job_id).all()
 
     doc_data = {"job_id": doc.job_id, "filename": doc.filename}
@@ -294,10 +423,12 @@ async def export_remediation_docx(job_id: str, db: Session = Depends(get_db)):
     )
 
 @router.get("/{job_id}/export-pdf")
-async def export_document_pdf(job_id: str, db: Session = Depends(get_db)):
-    doc = db.query(DocumentModel).filter(DocumentModel.job_id == job_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Document not found.")
+async def export_document_pdf(
+    job_id: str,
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    doc = _get_accessible_document(db, job_id, current_user)
 
     clauses = db.query(ClauseModel).filter(ClauseModel.job_id == job_id).all()
     audits = db.query(AuditLogModel).filter(AuditLogModel.job_id == job_id).all()
