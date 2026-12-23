@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from backend.api.v1.admin_auth import check_is_admin, is_owner_admin_email
 from backend.api.v1.auth import get_current_user, normalize_business_unit
 from backend.database import get_db
+
 from backend.models import UserModel
 from backend.services.llm_config import (
     create_chat_model,
@@ -37,7 +38,6 @@ class LLMConfigRequest(BaseModel):
     provider: Literal["nvidia", "gemini", "openai", "claude"]
     api_key: Optional[str] = Field(default=None, max_length=500)
     llm_model: str = Field(min_length=1, max_length=200)
-
 
 class UserApprovalRequest(BaseModel):
     role: Literal[

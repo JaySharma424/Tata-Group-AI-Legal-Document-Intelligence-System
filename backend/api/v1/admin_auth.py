@@ -42,16 +42,9 @@ def resolve_user_role(
 
 
 def check_is_admin(user) -> bool:
-    """Verify if a user has admin privileges via role or authorized email.
+    """Verify administrator privileges from the user's approved role.
 
-    Checks:
-    - User role is in ["Admin", "General Counsel", "Senior Reviewer"]
-    - User email is in the AUTHORIZED_ADMIN_EMAILS whitelist
-
-    Note: Substring matching (e.g., "admin" in email) has been removed to prevent
-    non-admin users with "admin" in their email from gaining elevated privileges.
+    New administrator roles are assigned during owner approval. Legacy allowlisted
+    accounts are upgraded to an administrator role during Google sign-in.
     """
-    email_lower = user.email.lower() if user.email else ""
-    is_role_admin = user.role in ADMIN_ROLES
-    is_email_admin = is_authorized_admin_email(email_lower)
-    return is_role_admin or is_email_admin
+    return user.role in ADMIN_ROLES

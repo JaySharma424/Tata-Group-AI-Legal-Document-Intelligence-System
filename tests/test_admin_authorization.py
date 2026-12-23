@@ -46,6 +46,56 @@ def test_authorized_admin_role_can_access_admin_routes():
     assert admin_routes.require_admin_user(user) is user
 
 
+def test_owner_can_approve_allowlisted_email_as_a_normal_user(monkeypatch):
+    user = SimpleNamespace(
+        email="admin@tata.com",
+        full_name="Approved User",
+        role="Compliance Officer",
+        approval_status="APPROVED",
+        approved_by=OWNER_ADMIN_EMAIL,
+        is_active=True,
+        business_unit="Legal",
+        last_login=None,
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return user
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+        def commit(self):
+            pass
+
+        def refresh(self, _user):
+            pass
+
+    monkeypatch.setattr(auth, "GOOGLE_CLIENT_ID", "test-client")
+    monkeypatch.setattr(
+        auth.id_token,
+        "verify_oauth2_token",
+        lambda *_args, **_kwargs: {
+            "email": user.email,
+            "email_verified": True,
+            "name": "Approved User",
+        },
+    )
+    monkeypatch.setattr(auth, "create_access_token", lambda *_args, **_kwargs: "access-token")
+
+    response = asyncio.run(auth.google_login(
+        auth.GoogleLoginRequest(credential="verified-google-credential"),
+        db=Database(),
+    ))
+
+    assert response["user"]["role"] == "Compliance Officer"
+    assert not check_is_admin(user)
+
+
 def test_admin_roles_are_assigned_only_to_exact_allowlisted_emails():
     assert resolve_user_role("admin@tata.com", "Compliance Officer") == "Compliance Officer"
     assert resolve_user_role(

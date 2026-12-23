@@ -311,7 +311,11 @@ async def google_login(request: GoogleLoginRequest, db: Session = Depends(get_db
             status=status.HTTP_403_FORBIDDEN,
             detail="Selected business unit does not match this account.",
         )
-    elif is_authorized_admin_email(email) and user.role not in {"Admin", "General Counsel", "Senior Reviewer"}:
+    elif (
+        is_authorized_admin_email(email)
+        and not user.approved_by
+        and user.role not in {"Admin", "General Counsel", "Senior Reviewer"}
+    ):
         user.role = "Admin"
 
     if not user.is_active:
