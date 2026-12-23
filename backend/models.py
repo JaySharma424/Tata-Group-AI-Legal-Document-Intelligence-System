@@ -17,6 +17,15 @@ class UserModel(Base):
     role = Column(String, nullable=False)
     
     is_active = Column(Boolean, default=True, index=True)
+    approval_status = Column(
+        String(20),
+        nullable=False,
+        default="APPROVED",
+        server_default="APPROVED",
+        index=True,
+    )
+    approved_by = Column(String(320), nullable=True)
+    approved_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
     last_login = Column(DateTime, nullable=True)

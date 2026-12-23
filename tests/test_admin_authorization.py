@@ -10,7 +10,12 @@ from sqlalchemy.pool import StaticPool
 from backend.api.v1 import admin_routes
 from backend.api.v1 import auth
 from backend.api.v1 import chat
-from backend.api.v1.admin_auth import check_is_admin, resolve_user_role
+from backend.api.v1.admin_auth import (
+    OWNER_ADMIN_EMAIL,
+    check_is_admin,
+    is_owner_admin_email,
+    resolve_user_role,
+)
 from backend.api.v1.documents import _get_accessible_document
 from backend.api.v1 import review
 from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService
@@ -54,6 +59,22 @@ def test_admin_roles_are_assigned_only_to_exact_allowlisted_emails():
         "Senior Reviewer",
         email_verified=True,
     ) == "Senior Reviewer"
+    assert is_owner_admin_email(OWNER_ADMIN_EMAIL.upper())
+    assert resolve_user_role(
+        OWNER_ADMIN_EMAIL,
+        "Compliance Officer",
+        email_verified=True,
+    ) == "Admin"
+
+
+def test_only_the_designated_owner_can_approve_accounts():
+    owner = SimpleNamespace(email=OWNER_ADMIN_EMAIL, role="Admin")
+    other_admin = SimpleNamespace(email="legal.admin@tata.com", role="Admin")
+
+    assert admin_routes.require_owner_user(owner) is owner
+    with pytest.raises(HTTPException) as error:
+        admin_routes.require_owner_user(other_admin)
+    assert error.value.status_code == 403
 
 
 def test_allowlisted_admin_cannot_register_with_an_unverified_email():
@@ -115,6 +136,40 @@ def test_password_login_rejects_a_mismatched_business_unit(monkeypatch):
     assert error.value.status_code == 403
 
 
+def test_password_login_rejects_pending_registration(monkeypatch):
+    user = SimpleNamespace(
+        email="pending@example.com",
+        password="hashed-password",
+        business_unit="Legal",
+        role="Compliance Officer",
+        is_active=True,
+        approval_status="PENDING",
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return user
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+    monkeypatch.setattr(auth, "verify_password", lambda *_args: True)
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(auth.login(
+            SimpleNamespace(username=user.email, password="password"),
+            business_unit="Legal",
+            db=Database(),
+        ))
+
+    assert error.value.status_code == 403
+    assert OWNER_ADMIN_EMAIL in error.value.detail
+
+
 def test_verified_google_admin_login_sets_admin_role_and_token_provider(monkeypatch):
     token_data = {}
 
@@ -143,7 +198,7 @@ def test_verified_google_admin_login_sets_admin_role_and_token_provider(monkeypa
         auth.id_token,
         "verify_oauth2_token",
         lambda *_args, **_kwargs: {
-            "email": "legal.admin@tata.com",
+            "email": OWNER_ADMIN_EMAIL,
             "email_verified": True,
             "name": "Admin",
         },
@@ -155,15 +210,97 @@ def test_verified_google_admin_login_sets_admin_role_and_token_provider(monkeypa
         lambda data, **_kwargs: (token_data.update(data) or "access-token"),
     )
 
+    db = Database()
     response = asyncio.run(
         auth.google_login(
             auth.GoogleLoginRequest(credential="verified-google-credential"),
-            db=Database(),
+            db=db,
         )
     )
 
     assert response["user"]["role"] == "Admin"
+    assert db.user.approval_status == "APPROVED"
+    assert db.user.is_active is True
     assert token_data["auth_provider"] == "google"
+
+
+def test_registration_creates_pending_account_without_login_token(monkeypatch):
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return None
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+        def add(self, user):
+            self.user = user
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(auth, "get_password_hash", lambda _password: "hashed-password")
+    db = Database()
+    result = asyncio.run(auth.register(
+        auth.UserRegister(
+            email="new.user@example.com",
+            password="secure-password",
+            full_name="New User",
+            business_unit="Legal",
+            role="Admin",
+        ),
+        db=db,
+    ))
+
+    assert result["status"] == "pending"
+    assert "access_token" not in result
+    assert db.user.approval_status == "PENDING"
+    assert db.user.role == "Compliance Officer"
+
+
+def test_owner_approval_assigns_role_and_records_approver():
+    pending_user = SimpleNamespace(
+        id=42,
+        email="new.user@example.com",
+        full_name="New User",
+        business_unit="Legal",
+        approval_status="PENDING",
+        role="Compliance Officer",
+        approved_by=None,
+        approved_at=None,
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return pending_user
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+        def commit(self):
+            pass
+
+        def refresh(self, _user):
+            pass
+
+    result = asyncio.run(admin_routes.approve_pending_user(
+        42,
+        admin_routes.UserApprovalRequest(role="Admin"),
+        SimpleNamespace(email=OWNER_ADMIN_EMAIL, role="Admin"),
+        Database(),
+    ))
+
+    assert result["status"] == "approved"
+    assert pending_user.approval_status == "APPROVED"
+    assert pending_user.role == "Admin"
+    assert pending_user.approved_by == OWNER_ADMIN_EMAIL
 
 
 def test_llm_config_never_returns_key_material(monkeypatch):

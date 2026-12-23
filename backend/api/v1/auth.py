@@ -30,7 +30,12 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 router = APIRouter()
 
 # Admin role assignment is centralized and based on exact verified email addresses.
-from backend.api.v1.admin_auth import is_authorized_admin_email, resolve_user_role
+from backend.api.v1.admin_auth import (
+    OWNER_ADMIN_EMAIL,
+    is_authorized_admin_email,
+    is_owner_admin_email,
+    resolve_user_role,
+)
 
 SUPPORTED_BUSINESS_UNITS = (
     "Enterprise Legal",
@@ -80,6 +85,12 @@ class Token(BaseModel):
     token_type: str
     user: dict
 
+
+class RegistrationResponse(BaseModel):
+    status: str
+    message: str
+
+
 # --- Utility Functions ---
 def verify_password(plain_password, hashed_password):
     return pwd_context.verify(plain_password, hashed_password)
@@ -112,7 +123,11 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
         raise credentials_exception
         
     user = db.query(UserModel).filter(UserModel.email == email).first()
-    if user is None or not user.is_active:
+    if (
+        user is None
+        or not user.is_active
+        or getattr(user, "approval_status", "APPROVED") != "APPROVED"
+    ):
         raise credentials_exception
     return user
 
@@ -135,7 +150,11 @@ async def get_business_units(db: Session = Depends(get_db)):
     return {"business_units": sorted(units, key=str.casefold)}
 
 
-@router.post("/register", response_model=Token)
+@router.post(
+    "/register",
+    response_model=RegistrationResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
 async def register(user: UserRegister, db: Session = Depends(get_db)):
     if is_authorized_admin_email(user.email):
         raise HTTPException(
@@ -155,26 +174,14 @@ async def register(user: UserRegister, db: Session = Depends(get_db)):
         full_name=user.full_name,
         password=get_password_hash(user.password),
         business_unit=business_unit,
-        role=assigned_role
+        role=assigned_role,
+        approval_status="PENDING",
     )
     db.add(new_user)
     db.commit()
-    db.refresh(new_user)
-    
-    access_token = create_access_token(
-        data={"sub": new_user.email, "role": new_user.role}, 
-        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    )
-    
     return {
-        "access_token": access_token, 
-        "token_type": "bearer",
-        "user": {
-            "email": new_user.email, 
-            "full_name": new_user.full_name, 
-            "role": new_user.role, 
-            "business_unit": new_user.business_unit
-        }
+        "status": "pending",
+        "message": f"Registration submitted. Wait for approval from {OWNER_ADMIN_EMAIL} before signing in.",
     }
 
 @router.post("/login", response_model=Token)
@@ -184,7 +191,21 @@ async def login(
     db: Session = Depends(get_db),
 ):
     user = db.query(UserModel).filter(UserModel.email == user_credentials.username).first()
-    if not user or not user.is_active or not verify_password(user_credentials.password, user.password):
+    if not user or not verify_password(user_credentials.password, user.password):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    approval_status = getattr(user, "approval_status", "APPROVED")
+    if approval_status == "PENDING":
+        raise HTTPException(
+            status_code=403,
+            detail=f"Your account is awaiting approval from {OWNER_ADMIN_EMAIL}.",
+        )
+    if approval_status != "APPROVED":
+        raise HTTPException(
+            status_code=403,
+            detail="Your account is not approved. Contact the account owner.",
+        )
+    if not user.is_active:
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     if business_unit and user.business_unit.strip().casefold() != business_unit.strip().casefold():
@@ -247,19 +268,41 @@ async def google_login(request: GoogleLoginRequest, db: Session = Depends(get_db
         )
 
     user = db.query(UserModel).filter(func.lower(UserModel.email) == email).first()
-    if user and not user.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is disabled.")
-
+    is_owner = is_owner_admin_email(email)
+    created_pending_account = False
     if not user:
         business_unit = normalize_business_unit(request.business_unit or "Enterprise Legal")
+        now = datetime.utcnow()
         user = UserModel(
             email=email,
             full_name=(claims.get("name") or email.split("@", 1)[0]).strip(),
             password=get_password_hash(secrets.token_urlsafe(32)),
             business_unit=business_unit,
-            role=resolve_user_role(email, "Compliance Officer", email_verified=True),
+            role="Admin" if is_owner else "Compliance Officer",
+            is_active=True,
+            approval_status="APPROVED" if is_owner else "PENDING",
+            approved_by=email if is_owner else None,
+            approved_at=now if is_owner else None,
         )
         db.add(user)
+        created_pending_account = not is_owner
+    elif is_owner:
+        user.role = "Admin"
+        user.is_active = True
+        if getattr(user, "approval_status", "APPROVED") != "APPROVED":
+            user.approval_status = "APPROVED"
+            user.approved_by = email
+            user.approved_at = datetime.utcnow()
+    elif getattr(user, "approval_status", "APPROVED") == "PENDING":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Your account is awaiting approval from {OWNER_ADMIN_EMAIL}.",
+        )
+    elif getattr(user, "approval_status", "APPROVED") != "APPROVED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is not approved. Contact the account owner.",
+        )
     elif (
         request.business_unit
         and user.business_unit.strip().casefold() != request.business_unit.strip().casefold()
@@ -271,9 +314,18 @@ async def google_login(request: GoogleLoginRequest, db: Session = Depends(get_db
     elif is_authorized_admin_email(email) and user.role not in {"Admin", "General Counsel", "Senior Reviewer"}:
         user.role = "Admin"
 
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is disabled.")
+
     user.last_login = datetime.utcnow()
     db.commit()
     db.refresh(user)
+
+    if created_pending_account:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Account created and awaiting approval from {OWNER_ADMIN_EMAIL}.",
+        )
 
     access_token = create_access_token(
         data={"sub": user.email, "role": user.role, "auth_provider": "google"},

@@ -1,9 +1,13 @@
 # Shared admin authorization module - consolidates AUTHORIZED_ADMIN_EMAILS
 # This eliminates duplicate lists across auth.py, review.py, risk_review.py, and other files
 
+# Owner account responsible for approving new registrations.
+OWNER_ADMIN_EMAIL = "dhananjayraj8210@gmail.com"
+
 # Authorized Admin Emails Whitelist
 # Emails explicitly permitted to hold elevated Admin roles
 AUTHORIZED_ADMIN_EMAILS = [
+    OWNER_ADMIN_EMAIL,
     "admin@tata.com",
     "legal.admin@tata.com",
     "generalcounsel@tata.com",
@@ -16,6 +20,11 @@ ADMIN_ROLES = {"Admin", "General Counsel", "Senior Reviewer"}
 def is_authorized_admin_email(email: str) -> bool:
     """Check an exact, normalized email against the admin allowlist."""
     return email.strip().lower() in AUTHORIZED_ADMIN_EMAILS
+
+
+def is_owner_admin_email(email: str) -> bool:
+    """Check whether an email belongs to the designated owner administrator."""
+    return email.strip().lower() == OWNER_ADMIN_EMAIL
 
 
 def resolve_user_role(

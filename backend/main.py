@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 import logging
 import os
 from dotenv import load_dotenv
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from backend.database import engine, Base
 from backend import models
 from backend.api.v1.router import api_router
@@ -34,7 +34,51 @@ def ensure_database_schema_upgrades():
     except Exception as e:
         print(f"⚠️ Schema migration notice: {e}")
 
+
+def ensure_user_approval_schema():
+    """Migrate approval fields without changing existing users' access."""
+    if engine.dialect.name == "sqlite":
+        existing_columns = {
+            column["name"] for column in inspect(engine).get_columns("users")
+        }
+        with engine.begin() as connection:
+            if "approval_status" not in existing_columns:
+                connection.execute(text(
+                    "ALTER TABLE users ADD COLUMN approval_status VARCHAR(20) NOT NULL DEFAULT 'APPROVED'"
+                ))
+            if "approved_by" not in existing_columns:
+                connection.execute(text(
+                    "ALTER TABLE users ADD COLUMN approved_by VARCHAR(320)"
+                ))
+            if "approved_at" not in existing_columns:
+                connection.execute(text(
+                    "ALTER TABLE users ADD COLUMN approved_at TIMESTAMP"
+                ))
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_users_approval_status ON users (approval_status)"
+            ))
+        return
+
+    with engine.begin() as connection:
+        connection.execute(text("""
+            ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS approval_status VARCHAR(20) NOT NULL DEFAULT 'APPROVED';
+        """))
+        connection.execute(text("""
+            ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS approved_by VARCHAR(320);
+        """))
+        connection.execute(text("""
+            ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP;
+        """))
+        connection.execute(text("""
+            CREATE INDEX IF NOT EXISTS ix_users_approval_status ON users (approval_status);
+        """))
+
+
 ensure_database_schema_upgrades()
+ensure_user_approval_schema()
 
 app = FastAPI(title="Tata AI Legal Intelligence API", version="1.0.0")
 

@@ -224,7 +224,7 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
     }
 
     try {
-      await axios.post(`${API_BASE_URL}/auth/register`, {
+      const response = await axios.post(`${API_BASE_URL}/auth/register`, {
         full_name: name,
         email: email,
         password: password,
@@ -232,7 +232,10 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
         role: role
       });
     
-      setSuccessMessage('Registration successful! Please sign in with your credentials.');
+      setSuccessMessage(
+        response.data?.message
+        || 'Registration submitted. Sign-in will be available after owner approval.',
+      );
       setPassword('');
       setView('login');
     } catch (err: any) {
@@ -405,6 +408,9 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
         {/* VIEW 2: REGISTER */}
         {view === 'register' && (
           <form onSubmit={handleRegister} className="space-y-3">
+            <p className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs leading-relaxed text-sky-900">
+              New accounts need approval from dhananjayraj8210@gmail.com before sign-in and document access are enabled.
+            </p>
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase mb-1 flex items-center gap-1.5">
                 <UserCheck className="w-3.5 h-3.5 text-[#003B73]" /> Full Name
