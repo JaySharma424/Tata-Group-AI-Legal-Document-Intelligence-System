@@ -26,16 +26,15 @@ def get_rag_service():
 
 def get_pipeline_observability(db: Session, business_unit: str = None):
     cutoff = datetime.utcnow() - timedelta(hours=24)
-    event_query = (
-        db.query(PipelineEventModel)
-        .join(DocumentModel, PipelineEventModel.job_id == DocumentModel.job_id)
-        .filter(
-            PipelineEventModel.created_at >= cutoff,
-            PipelineEventModel.payload.like('%"langgraph_node"%'),
-        )
+    event_query = db.query(PipelineEventModel).filter(
+        PipelineEventModel.created_at >= cutoff,
+        PipelineEventModel.payload.like('%"langgraph_node"%'),
     )
     if business_unit:
-        event_query = event_query.filter(DocumentModel.business_unit == business_unit)
+        event_query = event_query.join(
+            DocumentModel,
+            PipelineEventModel.job_id == DocumentModel.job_id,
+        ).filter(DocumentModel.business_unit == business_unit)
     events = event_query.order_by(PipelineEventModel.id.desc()).limit(1000).all()
 
     nodes = {}
