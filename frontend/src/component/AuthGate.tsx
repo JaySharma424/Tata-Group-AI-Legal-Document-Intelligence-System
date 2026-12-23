@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { ShieldCheck, Building2, UserCheck, Mail, ArrowLeft, Award } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
+import './AuthGate.css';
 
 interface GoogleCredentialResponse {
   credential: string;
@@ -219,28 +220,48 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
     setError('Email password recovery is not enabled. Please contact your administrator or use Google Sign-In.');
   };
 
-  return (
-    <div className="flex h-screen w-screen items-center justify-center bg-[#001021] font-sans p-4 relative overflow-hidden">
-      {/* Tata Royal Glow Background Accents */}
-      <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[400px] bg-gradient-to-b from-[#003B73]/20 via-[#002B49]/10 to-transparent rounded-full blur-3xl pointer-events-none"></div>
+  const formHeading = view === 'register'
+    ? 'Create your account'
+    : view === 'forgot'
+      ? 'Account assistance'
+      : 'Welcome back';
+  const formSubtitle = view === 'register'
+    ? 'Set up secure access to your legal operations workspace.'
+    : view === 'forgot'
+      ? 'Choose a sign-in method or contact your administrator for help.'
+      : 'Sign in to continue to your legal intelligence workspace.';
 
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200/80 p-8 space-y-6 relative z-10">
-        
-        {/* Tata Header Brand Section */}
-        <div className="text-center space-y-2">
-          <div className="inline-flex items-center justify-center w-14 h-14 bg-[#002B49] text-white rounded-xl mb-1 shadow-md border border-[#004B87]">
-            <Award className="w-7 h-7 text-[#00A3E0]" />
+  return (
+    <main className="auth-shell">
+      <section className="auth-visual" aria-label="Legal counsel workspace">
+        <div className="auth-brand">
+          <div className="auth-brand-mark"><Award size={22} strokeWidth={1.7} /></div>
+          <div>
+            <p className="auth-brand-name">TATA GROUP</p>
+            <p className="auth-brand-product">AI LEGAL INTELLIGENCE</p>
           </div>
-          <div className="flex items-center justify-center gap-1.5">
-            <span className="text-xs font-black tracking-widest text-[#002B49] uppercase">TATA GROUP</span>
-            <span className="text-xs text-slate-300">•</span>
-            <span className="text-xs font-semibold text-[#00A3E0] uppercase tracking-wider">AI LEGAL</span>
-          </div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">Legal Intelligence</h1>
-          <p className="text-[11px] text-slate-500 uppercase tracking-widest font-bold">
-            Governance, Risk & Compliance Portal
-          </p>
         </div>
+        <div className="auth-visual-copy">
+          <span className="auth-eyebrow">Counsel, considered</span>
+          <h1>Clarity for every clause. Confidence in every decision.</h1>
+          <p>Bring contracts, policies and legal work into one thoughtful workspace—ready for the people who protect your business.</p>
+        </div>
+        <img
+          className="auth-illustration"
+          src="/legal-counsel-illustration.svg"
+          alt="Illustration of a lawyer reviewing documents at a desk surrounded by organized legal files"
+        />
+        <div className="auth-visual-footer">
+          <ShieldCheck size={15} />
+          <span>Private workspace · Built for legal teams</span>
+        </div>
+      </section>
+
+      <section className="auth-panel" aria-label="Account sign in">
+        <div className="auth-form-wrap">
+          <p className="auth-eyebrow">Tata AI Legal</p>
+          <h2 className="auth-form-heading">{formHeading}</h2>
+          <p className="auth-form-subtitle">{formSubtitle}</p>
 
         {/* Feedback Banners */}
         {successMessage && (
@@ -452,11 +473,12 @@ export const AuthGate: React.FC<AuthProps> = ({ onLoginSuccess }) => {
           </form>
         )}
 
-        <p className="text-[10px] text-center text-slate-400 leading-relaxed border-t border-slate-100 pt-4 font-mono">
-          Proprietary System of Tata Group. All activities audited for compliance.
-        </p>
-
-      </div>
-    </div>
+          <p className="auth-trust-note">
+            <ShieldCheck size={14} />
+            Secure access · Activity monitored for compliance
+          </p>
+        </div>
+      </section>
+    </main>
   );
 };

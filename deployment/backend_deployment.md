@@ -20,7 +20,7 @@ $REGION = "us-central1"
 gcloud config set project $PROJECT_ID
 gcloud services enable `
   run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com `
-  secretmanager.googleapis.com sqladmin.googleapis.com `
+  secretmanager.googleapis.com sqladmin.googleapis.com generativelanguage.googleapis.com `
   --project $PROJECT_ID
 ```
 
