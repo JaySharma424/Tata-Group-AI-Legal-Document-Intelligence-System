@@ -39,6 +39,19 @@ interface ProviderStatus {
   is_active: boolean;
 }
 
+type ApprovalRole = 'Admin' | 'General Counsel' | 'Senior Reviewer'
+  | 'Compliance Officer' | 'Procurement Specialist' | 'Legal Analyst';
+
+interface PendingUserRecord {
+  id: number;
+  full_name: string;
+  email: string;
+  business_unit: string;
+  requested_role: string;
+  approval_role: ApprovalRole;
+  created_at: string;
+}
+
 const BUSINESS_UNITS = [
   'Enterprise Legal',
   'Compliance & Risk',
@@ -50,6 +63,16 @@ const BUSINESS_UNITS = [
   'Enterprise',
 ];
 
+const OWNER_ADMIN_EMAIL = 'dhananjayraj8210@gmail.com';
+const APPROVAL_ROLES: ApprovalRole[] = [
+  'Compliance Officer',
+  'Procurement Specialist',
+  'Legal Analyst',
+  'Admin',
+  'General Counsel',
+  'Senior Reviewer',
+];
+
 const PROVIDER_DEFAULTS = {
   nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b',
   gemini: 'gemini-2.0-flash-lite',
@@ -58,8 +81,15 @@ const PROVIDER_DEFAULTS = {
 };
 
 export const AdminPortal: React.FC = () => {
-  // Navigation Tabs: 'documents' | 'llm_settings'
-  const [adminTab, setAdminTab] = useState<'documents' | 'llm_settings'>('documents');
+  const [adminTab, setAdminTab] = useState<'documents' | 'llm_settings' | 'user_approvals'>('documents');
+  const [isOwner] = useState(() => {
+    try {
+      const currentUser = JSON.parse(sessionStorage.getItem('user') || '{}');
+      return currentUser.email?.trim().toLowerCase() === OWNER_ADMIN_EMAIL;
+    } catch {
+      return false;
+    }
+  });
 
   const [documents, setDocuments] = useState<AdminDocRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -78,6 +108,9 @@ export const AdminPortal: React.FC = () => {
   const [configSaving, setConfigSaving] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; msg: string } | null>(null);
+  const [pendingUsers, setPendingUsers] = useState<PendingUserRecord[]>([]);
+  const [pendingUsersLoading, setPendingUsersLoading] = useState(false);
+  const [approvingUserId, setApprovingUserId] = useState<number | null>(null);
 
   // Inspection Modal
   const [inspectDoc, setInspectDoc] = useState<AdminDocRecord | null>(null);
@@ -86,7 +119,7 @@ export const AdminPortal: React.FC = () => {
   
   const [actionSubmitting, setActionSubmitting] = useState<string | null>(null);
 
-  const fetchAdminDocuments = async () => {
+  const fetchAdminDocuments = useCallback(async () => {
     try {
       const token = sessionStorage.getItem('access_token');
       const response = await axios.get(`${API_BASE_URL}/review/admin/documents`, {
@@ -97,6 +130,45 @@ export const AdminPortal: React.FC = () => {
       console.error('Failed to load admin documents:', err);
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  const fetchPendingUsers = useCallback(async () => {
+    if (!isOwner) return;
+    setPendingUsersLoading(true);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      const response = await axios.get(`${API_BASE_URL}/admin/user-approvals`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      setPendingUsers((response.data.users || []).map((user: Omit<PendingUserRecord, 'approval_role'>) => ({
+        ...user,
+        approval_role: APPROVAL_ROLES.includes(user.requested_role as ApprovalRole)
+          ? user.requested_role as ApprovalRole
+          : 'Compliance Officer',
+      })));
+    } catch (error) {
+      console.error('Failed to load pending user approvals:', error);
+    } finally {
+      setPendingUsersLoading(false);
+    }
+  }, [isOwner]);
+
+  const handleApproveUser = async (user: PendingUserRecord) => {
+    setApprovingUserId(user.id);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      await axios.post(`${API_BASE_URL}/admin/user-approvals/${user.id}/approve`, {
+        role: user.approval_role,
+      }, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      setPendingUsers((current) => current.filter((pendingUser) => pendingUser.id !== user.id));
+    } catch (error: any) {
+      console.error('Failed to approve user:', error);
+      alert(error.response?.data?.detail || 'Could not approve this account.');
+    } finally {
+      setApprovingUserId(null);
     }
   };
 
@@ -119,6 +191,7 @@ export const AdminPortal: React.FC = () => {
 
   useEffect(() => {
     fetchAdminDocuments();
+    if (isOwner) void fetchPendingUsers();
     axios.get(`${API_BASE_URL}/auth/business-units`)
       .then((response) => {
         const units = response.data?.business_units;
@@ -137,7 +210,7 @@ export const AdminPortal: React.FC = () => {
     return () => {
       window.removeEventListener('audit_updated', handleAuditUpdate);
     };
-  }, []);
+  }, [fetchAdminDocuments, fetchPendingUsers, isOwner]);
 
   useEffect(() => {
     void fetchLlmConfig();
@@ -303,8 +376,91 @@ export const AdminPortal: React.FC = () => {
           >
             <Sliders className="w-4 h-4" /> LLM & Key Settings
           </button>
+
+          {isOwner && (
+            <button
+              onClick={() => setAdminTab('user_approvals')}
+              className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2 ${
+                adminTab === 'user_approvals'
+                  ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87] shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <UserCheck className="w-4 h-4" /> User approvals ({pendingUsers.length})
+            </button>
+          )}
         </div>
       </div>
+
+      {adminTab === 'user_approvals' && isOwner && (
+        <section className="space-y-5" aria-labelledby="pending-approvals-heading">
+          <div className="flex items-center justify-between border-b border-[#002B49] pb-4">
+            <div>
+              <h2 id="pending-approvals-heading" className="text-xl font-black text-white">Pending account approvals</h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Only {OWNER_ADMIN_EMAIL} can approve registrations and assign access roles.
+              </p>
+            </div>
+            <button
+              onClick={() => void fetchPendingUsers()}
+              disabled={pendingUsersLoading}
+              className="rounded-xl border border-[#004B87] bg-[#002B49] p-2 text-[#00A3E0] disabled:opacity-50"
+              aria-label="Refresh pending accounts"
+            >
+              <RefreshCw className={`w-4 h-4 ${pendingUsersLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          {pendingUsersLoading ? (
+            <p className="rounded-xl border border-[#002B49] bg-[#00182C] p-6 text-center text-sm text-slate-400">
+              Loading pending registrations…
+            </p>
+          ) : pendingUsers.length === 0 ? (
+            <p className="rounded-xl border border-[#002B49] bg-[#00182C] p-6 text-center text-sm text-slate-400">
+              No accounts are waiting for approval.
+            </p>
+          ) : (
+            <div className="grid gap-4">
+              {pendingUsers.map((user) => (
+                <article key={user.id} className="rounded-2xl border border-[#002B49] bg-[#00182C] p-5 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+                  <div>
+                    <h3 className="font-bold text-white">{user.full_name}</h3>
+                    <p className="text-xs text-slate-300">{user.email}</p>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {user.business_unit} · Requested role: {user.requested_role}
+                      {user.created_at ? ` · Submitted ${new Date(user.created_at).toLocaleDateString()}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Role after approval
+                      <select
+                        value={user.approval_role}
+                        onChange={(event) => {
+                          const role = event.target.value as ApprovalRole;
+                          setPendingUsers((current) => current.map((pendingUser) => (
+                            pendingUser.id === user.id ? { ...pendingUser, approval_role: role } : pendingUser
+                          )));
+                        }}
+                        className="mt-1 block min-w-48 rounded-lg border border-[#002B49] bg-[#001021] px-3 py-2 text-xs text-white"
+                      >
+                        {APPROVAL_ROLES.map((role) => <option key={role} value={role}>{role}</option>)}
+                      </select>
+                    </label>
+                    <button
+                      onClick={() => void handleApproveUser(user)}
+                      disabled={approvingUserId !== null}
+                      className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-black uppercase tracking-wide text-[#001021] disabled:opacity-50"
+                    >
+                      {approvingUserId === user.id ? 'Approving…' : 'Approve account'}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* TAB 1: MULTI-USER DOCUMENT DIRECTORY */}
       {adminTab === 'documents' && (
@@ -555,6 +711,24 @@ export const AdminPortal: React.FC = () => {
             </span>
           </div>
 
+          <section
+            aria-labelledby="provider-setup-guide"
+            className="rounded-2xl border border-[#004B87]/60 bg-[#001021] p-5 space-y-3"
+          >
+            <h3 id="provider-setup-guide" className="text-xs font-black uppercase tracking-widest text-[#00A3E0] flex items-center gap-2">
+              <BookOpen className="w-4 h-4" /> Provider setup
+            </h3>
+            <ol className="grid gap-2 text-xs text-slate-300 sm:grid-cols-3">
+              <li><span className="font-bold text-white">1.</span> Choose the business unit, provider, and model.</li>
+              <li><span className="font-bold text-white">2.</span> Enter its API key, then test the connection. For a saved key, leave this field blank.</li>
+              <li><span className="font-bold text-white">3.</span> Save to activate the provider for the selected unit.</li>
+            </ol>
+            <p className="text-[11px] leading-relaxed text-slate-400">
+              At most one provider is active per business unit. Other saved providers stay available but inactive, and other units are unchanged.
+              Keys are encrypted at rest and their values are never displayed after saving.
+            </p>
+          </section>
+
           <form onSubmit={handleSaveLlmConfig} className="space-y-6">
             
             <div className="grid gap-4 sm:grid-cols-2">
@@ -607,6 +781,11 @@ export const AdminPortal: React.FC = () => {
                 </span>
               ))}
             </div>
+            <p className="text-[11px] text-slate-500">
+              <span className="text-emerald-300">Active</span> is used for this unit;
+              <span className="text-slate-300"> saved</span> means configured but inactive.
+              The header above says “No key configured” when the selected provider has no saved key.
+            </p>
 
             <div className="space-y-2">
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">

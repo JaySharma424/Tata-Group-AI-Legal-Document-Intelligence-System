@@ -1,10 +1,14 @@
+from datetime import datetime
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
-from backend.api.v1.admin_auth import check_is_admin
+from backend.api.v1.admin_auth import check_is_admin, is_owner_admin_email
 from backend.api.v1.auth import get_current_user, normalize_business_unit
+from backend.database import get_db
+
 from backend.models import UserModel
 from backend.services.llm_config import (
     create_chat_model,
@@ -20,6 +24,12 @@ def require_admin_user(current_user: UserModel = Depends(get_current_user)) -> U
     return current_user
 
 
+def require_owner_user(current_user: UserModel = Depends(get_current_user)) -> UserModel:
+    if not is_owner_admin_email(current_user.email):
+        raise HTTPException(status_code=403, detail="Only the account owner can approve users.")
+    return current_user
+
+
 router = APIRouter(dependencies=[Depends(require_admin_user)])
 
 
@@ -28,6 +38,77 @@ class LLMConfigRequest(BaseModel):
     provider: Literal["nvidia", "gemini", "openai", "claude"]
     api_key: Optional[str] = Field(default=None, max_length=500)
     llm_model: str = Field(min_length=1, max_length=200)
+
+class UserApprovalRequest(BaseModel):
+    role: Literal[
+        "Admin",
+        "General Counsel",
+        "Senior Reviewer",
+        "Compliance Officer",
+        "Procurement Specialist",
+        "Legal Analyst",
+    ] = "Compliance Officer"
+
+
+@router.get("/admin/user-approvals")
+async def get_pending_user_approvals(
+    current_user: UserModel = Depends(require_owner_user),
+    db: Session = Depends(get_db),
+):
+    pending_users = (
+        db.query(UserModel)
+        .filter(UserModel.approval_status == "PENDING")
+        .order_by(UserModel.created_at.asc())
+        .all()
+    )
+    return {
+        "users": [
+            {
+                "id": user.id,
+                "full_name": user.full_name,
+                "email": user.email,
+                "business_unit": user.business_unit,
+                "requested_role": user.role,
+                "created_at": user.created_at,
+            }
+            for user in pending_users
+        ]
+    }
+
+
+@router.post("/admin/user-approvals/{user_id}/approve")
+async def approve_pending_user(
+    user_id: int,
+    request: UserApprovalRequest,
+    current_user: UserModel = Depends(require_owner_user),
+    db: Session = Depends(get_db),
+):
+    user = db.query(UserModel).filter(UserModel.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User registration not found.")
+    if user.approval_status != "PENDING":
+        raise HTTPException(status_code=409, detail="This user is no longer awaiting approval.")
+
+    user.approval_status = "APPROVED"
+    user.role = request.role
+    user.approved_by = current_user.email
+    user.approved_at = datetime.utcnow()
+    db.commit()
+    db.refresh(user)
+    return {
+        "status": "approved",
+        "user": {
+            "id": user.id,
+            "full_name": user.full_name,
+            "email": user.email,
+            "business_unit": user.business_unit,
+            "role": user.role,
+            "approval_status": user.approval_status,
+            "approved_by": user.approved_by,
+            "approved_at": user.approved_at,
+        },
+        "message": f"{user.email} can now sign in with the {user.role} role.",
+    }
 
 
 @router.get("/admin/llm-config")

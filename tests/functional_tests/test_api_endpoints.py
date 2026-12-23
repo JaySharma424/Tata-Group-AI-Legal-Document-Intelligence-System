@@ -1,9 +1,13 @@
+from types import SimpleNamespace
+
 import pytest
 from unittest.mock import patch
 from fastapi.testclient import TestClient
-from backend.main import app
+from sqlalchemy import create_engine, inspect, text
+from backend import main as application_main
 from backend.main import app
 from backend.api.v1 import auth
+from backend.api.v1.admin_auth import OWNER_ADMIN_EMAIL
 from backend.api.v1.auth import get_current_user
 from backend.database import SessionLocal
 from backend.models import DocumentModel, PipelineEventModel, UserModel
@@ -87,8 +91,34 @@ def test_document_status_reports_pipeline_failure():
         finally:
             db.close()
 
+
+def test_existing_users_are_approved_by_schema_migration(monkeypatch):
+    legacy_engine = create_engine("sqlite://")
+    try:
+        with legacy_engine.begin() as connection:
+            connection.execute(text(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR(320) NOT NULL)"
+            ))
+            connection.execute(text(
+                "INSERT INTO users (id, email) VALUES (1, 'legacy@example.com')"
+            ))
+
+        monkeypatch.setattr(application_main, "engine", legacy_engine)
+        application_main.ensure_user_approval_schema()
+
+        columns = {column["name"] for column in inspect(legacy_engine).get_columns("users")}
+        assert {"approval_status", "approved_by", "approved_at"} <= columns
+        with legacy_engine.connect() as connection:
+            approval_status = connection.execute(text(
+                "SELECT approval_status FROM users WHERE email = 'legacy@example.com'"
+            )).scalar_one()
+        assert approval_status == "APPROVED"
+    finally:
+        legacy_engine.dispose()
+
+
 @pytest.mark.parametrize("email_domain", ["gmail.com", "external.example"])
-def test_google_login_creates_a_standard_user_for_verified_domains(monkeypatch, email_domain):
+def test_google_sign_in_requires_owner_approval(monkeypatch, email_domain):
     email = f"google-{uuid.uuid4()}@{email_domain}"
     monkeypatch.setattr(auth, "GOOGLE_CLIENT_ID", "test-client-id")
     claims = {
@@ -100,11 +130,9 @@ def test_google_login_creates_a_standard_user_for_verified_domains(monkeypatch, 
     with patch("backend.api.v1.auth.id_token.verify_oauth2_token", return_value=claims):
         response = client.post("/api/v1/auth/google", json={"credential": "test-google-token"})
 
-    assert response.status_code == 200
+    assert response.status_code == 403
     result = response.json()
-    assert result["access_token"]
-    assert result["user"]["email"] == email
-    assert result["user"]["role"] == "Compliance Officer"
+    assert OWNER_ADMIN_EMAIL in result["detail"]
 
     db = SessionLocal()
     try:
@@ -112,7 +140,112 @@ def test_google_login_creates_a_standard_user_for_verified_domains(monkeypatch, 
         assert user is not None
         assert user.full_name == "Google Test User"
         assert user.business_unit == "Enterprise Legal"
+        assert user.approval_status == "PENDING"
+        assert user.role == "Compliance Officer"
+        user_id = user.id
+    finally:
+        db.close()
+
+    original_user_dependency = app.dependency_overrides[get_current_user]
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        email=OWNER_ADMIN_EMAIL,
+        role="Admin",
+    )
+    try:
+        approval_response = client.post(
+            f"/api/v1/admin/user-approvals/{user_id}/approve",
+            json={"role": "Legal Analyst"},
+        )
+    finally:
+        app.dependency_overrides[get_current_user] = original_user_dependency
+
+    assert approval_response.status_code == 200
+    assert approval_response.json()["user"]["approved_by"] == OWNER_ADMIN_EMAIL
+
+    with patch("backend.api.v1.auth.id_token.verify_oauth2_token", return_value=claims):
+        approved_login = client.post("/api/v1/auth/google", json={"credential": "test-google-token"})
+    assert approved_login.status_code == 200
+    assert approved_login.json()["user"]["email"] == email
+    assert approved_login.json()["user"]["role"] == "Legal Analyst"
+
+    db = SessionLocal()
+    try:
+        user = db.query(UserModel).filter_by(email=email).first()
+        assert user.approval_status == "APPROVED"
+        assert user.approved_by == OWNER_ADMIN_EMAIL
         db.delete(user)
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_password_user_can_sign_in_with_owner_granted_admin_access():
+    email = f"password-{uuid.uuid4()}@example.com"
+    password = "secure-test-password"
+    registration = client.post("/api/v1/auth/register", json={
+        "email": email,
+        "password": password,
+        "full_name": "Password User",
+        "business_unit": "Legal",
+        "role": "Legal Analyst",
+    })
+
+    assert registration.status_code == 202
+    assert "access_token" not in registration.json()
+
+    login_before_approval = client.post("/api/v1/auth/login", data={
+        "username": email,
+        "password": password,
+        "business_unit": "Legal",
+    })
+    assert login_before_approval.status_code == 403
+
+    db = SessionLocal()
+    try:
+        user = db.query(UserModel).filter_by(email=email).first()
+        assert user is not None
+        user_id = user.id
+    finally:
+        db.close()
+
+    original_user_dependency = app.dependency_overrides[get_current_user]
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        email=OWNER_ADMIN_EMAIL,
+        role="Admin",
+    )
+    try:
+        approval_response = client.post(
+            f"/api/v1/admin/user-approvals/{user_id}/approve",
+            json={"role": "Admin"},
+        )
+    finally:
+        app.dependency_overrides[get_current_user] = original_user_dependency
+
+    assert approval_response.status_code == 200
+    login_after_approval = client.post("/api/v1/auth/login", data={
+        "username": email,
+        "password": password,
+        "business_unit": "Legal",
+    })
+    assert login_after_approval.status_code == 200
+    assert login_after_approval.json()["user"]["role"] == "Admin"
+
+    original_user_dependency = app.dependency_overrides.pop(get_current_user, None)
+    try:
+        admin_response = client.get(
+            "/api/v1/admin/llm-config",
+            params={"business_unit": "Legal"},
+            headers={"Authorization": f"Bearer {login_after_approval.json()['access_token']}"},
+        )
+    finally:
+        if original_user_dependency is not None:
+            app.dependency_overrides[get_current_user] = original_user_dependency
+
+    assert admin_response.status_code == 200
+
+    db = SessionLocal()
+    try:
+        db.query(UserModel).filter_by(email=email).delete()
         db.commit()
     finally:
         db.close()

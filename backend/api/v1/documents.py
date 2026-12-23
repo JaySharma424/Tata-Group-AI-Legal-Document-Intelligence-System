@@ -152,6 +152,7 @@ async def websocket_pipeline_endpoint(websocket: WebSocket, job_id: str):
         if (
             not user
             or not user.is_active
+            or getattr(user, "approval_status", "APPROVED") != "APPROVED"
             or not doc
             or (
                 not check_is_admin(user)

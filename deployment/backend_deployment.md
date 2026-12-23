@@ -130,7 +130,15 @@ requested scopes limited to `openid`, `email`, and `profile`.
 Admin access is enforced by backend roles and an exact email allowlist in
 `backend/api/v1/admin_auth.py`; a display name or email substring containing
 `admin` does not grant privileges. The supplied admin-screen example's
-`legal.admin@tata.com` address is explicitly allowlisted.
+`legal.admin@tata.com` address is explicitly allowlisted. The designated account
+owner, `dhananjayraj8210@gmail.com`, is bootstrapped as an administrator on
+verified Google sign-in.
+
+All other newly registered password and Google accounts remain pending and
+cannot sign in or access protected endpoints until the owner approves them in
+the Admin portal. The owner chooses each account's role during approval,
+including whether to grant administrator privileges. Existing database users
+are migrated as approved to preserve their current access.
 
 Administrators configure one or more provider keys per business unit in the
 Admin portal. Keys are encrypted before storage; saving a provider activates it
