@@ -253,6 +253,9 @@ def test_failed_node_event_records_type_without_exception_content(monkeypatch):
 
 def test_pipeline_telemetry_aggregates_node_runs_and_failures():
     class FakeQuery:
+        def join(self, *args):
+            return self
+
         def filter(self, *args):
             return self
 
