@@ -8,6 +8,7 @@ import { LegalOpsDashboard } from './component/LegalOpsDashboard';
 import { LegalChatWidget } from './component/LegalChatWidget';
 import { API_BASE_URL } from './config/api';
 import { User, Settings, LogOut, X, CheckCircle2, Award, ShieldAlert, FileText, Key, LayoutDashboard } from 'lucide-react';
+import './AppTheme.css';
 
 // Global Axios Interceptors (Reading from sessionStorage)
 axios.interceptors.request.use((config) => {
@@ -135,7 +136,7 @@ function App() {
   const isAdminUser = ['Admin', 'General Counsel', 'Senior Reviewer'].includes(userRole);
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#000D1A] text-slate-200 font-sans relative">
+    <div className="legal-app flex h-screen w-full overflow-hidden bg-[#000D1A] text-slate-200 font-sans relative">
       <DocumentHistorySidebar onSelectDocument={(jobId) => {
         setClickedJobId(jobId);
         setActiveView('workspace');

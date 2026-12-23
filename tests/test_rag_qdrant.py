@@ -87,6 +87,27 @@ def test_qdrant_sync_creates_collection_and_upserts_idempotently(monkeypatch):
     assert service.qdrant.points[next(iter(first_ids))].payload["ref"] == "POLICY-001"
 
 
+def test_vertex_embedding_client_uses_project_identity(monkeypatch):
+    service = object.__new__(RAGKnowledgeService)
+    expected_client = object()
+    monkeypatch.setenv("GEMINI_EMBEDDING_PROVIDER", "vertexai")
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "legal-project")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+    monkeypatch.setattr(
+        "backend.services.rag_service.genai.Client",
+        lambda **kwargs: (kwargs, expected_client),
+    )
+
+    client_options, client = service._create_embedding_client("ignored-api-key")
+
+    assert client is expected_client
+    assert client_options == {
+        "vertexai": True,
+        "project": "legal-project",
+        "location": "us-central1",
+    }
+
+
 def test_lexical_fallback_retrieves_policy_without_qdrant(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
     service.vector_dim = 768
@@ -124,6 +145,63 @@ def test_langgraph_pipeline_contains_observed_processing_stages():
         "evaluate_clauses",
         "persist_results",
     }.issubset(stages)
+
+
+def test_langgraph_pipeline_preserves_database_and_job_context(monkeypatch):
+    database = object()
+    monkeypatch.setattr(document_worker, "publish_pipeline_event", lambda *args: None)
+
+    def operation_result(expected_state, **updates):
+        assert expected_state["db"] is database
+        assert expected_state["job_id"] == "test-job"
+        return updates
+
+    monkeypatch.setattr(
+        document_worker,
+        "_extract_text_operation",
+        lambda state: operation_result(
+            state,
+            pages_data=[{"page": 1, "text": "test clause"}],
+            overall_confidence=99.0,
+            pages_count=1,
+        ),
+    )
+    monkeypatch.setattr(
+        document_worker,
+        "_segment_clauses_operation",
+        lambda state: operation_result(state, structured_chunks=[{"text": "test clause"}]),
+    )
+    monkeypatch.setattr(
+        document_worker,
+        "_retrieve_policies_operation",
+        lambda state: operation_result(state, enriched_candidates=[]),
+    )
+    monkeypatch.setattr(
+        document_worker,
+        "_evaluate_clauses_operation",
+        lambda state: operation_result(state, final_clauses=[]),
+    )
+    monkeypatch.setattr(
+        document_worker,
+        "_persist_results_operation",
+        lambda state: operation_result(state, persisted_clause_count=0),
+    )
+
+    result = legal_pipeline_graph.invoke({
+        "job_id": "test-job",
+        "filename": "test.pdf",
+        "file_path": "/tmp/test.pdf",
+        "user_email": "reviewer@example.com",
+        "user_role": "Compliance Officer",
+        "business_unit": "Enterprise Legal",
+        "db": database,
+        "rag_service": object(),
+        "normalization_service": object(),
+        "reasoning_service": object(),
+    })
+
+    assert result["db"] is database
+    assert result["persisted_clause_count"] == 0
 
 
 def test_observed_node_events_exclude_document_content(monkeypatch):
@@ -175,6 +253,9 @@ def test_failed_node_event_records_type_without_exception_content(monkeypatch):
 
 def test_pipeline_telemetry_aggregates_node_runs_and_failures():
     class FakeQuery:
+        def join(self, *args):
+            return self
+
         def filter(self, *args):
             return self
 

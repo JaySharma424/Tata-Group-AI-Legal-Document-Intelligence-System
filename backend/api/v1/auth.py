@@ -2,7 +2,7 @@ import os
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Form, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr, Field
@@ -29,16 +29,37 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
 router = APIRouter()
 
-# Authorized corporate email accounts permitted to hold elevated Admin roles
-# Using shared AUTHORIZED_ADMIN_EMAILS from backend.api.v1.admin_auth
-from backend.api.v1.admin_auth import AUTHORIZED_ADMIN_EMAILS
+# Admin role assignment is centralized and based on exact verified email addresses.
+from backend.api.v1.admin_auth import is_authorized_admin_email, resolve_user_role
+
+SUPPORTED_BUSINESS_UNITS = (
+    "Enterprise Legal",
+    "Compliance & Risk",
+    "Procurement",
+    "Executive Office",
+    "Legal",
+    "Legal & Compliance",
+    "Corporate Strategy",
+    "Enterprise",
+)
+
+
+def normalize_business_unit(value: str, *, allow_unknown: bool = False) -> str:
+    normalized = (value or "").strip()
+    for business_unit in SUPPORTED_BUSINESS_UNITS:
+        if business_unit.casefold() == normalized.casefold():
+            return business_unit
+    if allow_unknown and normalized:
+        return normalized
+    raise HTTPException(status_code=422, detail="Select a valid business unit.")
+
 
 # --- Pydantic Schemas ---
 class UserRegister(BaseModel):
     email: EmailStr
     password: str
     full_name: str
-    business_unit: str = "Enterprise"
+    business_unit: str = "Enterprise Legal"
     role: str = "Compliance Officer"
 
 class UserLogin(BaseModel):
@@ -47,6 +68,7 @@ class UserLogin(BaseModel):
 
 class GoogleLoginRequest(BaseModel):
     credential: str = Field(min_length=1, max_length=8192)
+    business_unit: Optional[str] = None
 
 class ProfileUpdate(BaseModel):
     email: Optional[EmailStr] = None
@@ -85,6 +107,9 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
             raise credentials_exception
     except JWTError:
         raise credentials_exception
+
+    if is_authorized_admin_email(email) and payload.get("auth_provider") != "google":
+        raise credentials_exception
         
     user = db.query(UserModel).filter(UserModel.email == email).first()
     if user is None or not user.is_active:
@@ -93,26 +118,43 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
 
 # --- Endpoints ---
 
+@router.get("/business-units")
+async def get_business_units(db: Session = Depends(get_db)):
+    existing_units = (
+        db.query(UserModel.business_unit)
+        .distinct()
+        .order_by(UserModel.business_unit.asc())
+        .all()
+    )
+    units = {unit for unit in SUPPORTED_BUSINESS_UNITS}
+    units.update(
+        value.strip()
+        for (value,) in existing_units
+        if isinstance(value, str) and value.strip()
+    )
+    return {"business_units": sorted(units, key=str.casefold)}
+
+
 @router.post("/register", response_model=Token)
 async def register(user: UserRegister, db: Session = Depends(get_db)):
+    if is_authorized_admin_email(user.email):
+        raise HTTPException(
+            status_code=403,
+            detail="Approved administrator accounts must sign in with Google.",
+        )
+
     existing_user = db.query(UserModel).filter(UserModel.email == user.email).first()
     if existing_user:
         raise HTTPException(status_code=400, detail="Email already registered")
         
-    # SECURITY GUARD: Sanitize requested role to prevent unauthorized privilege escalation
-    assigned_role = user.role
-    if assigned_role in ["Admin", "Senior Reviewer", "General Counsel"]:
-        is_authorized = (
-            user.email.lower() in AUTHORIZED_ADMIN_EMAILS
-        )
-        if not is_authorized:
-            assigned_role = "Compliance Officer"  # Fallback for non-whitelisted emails
+    assigned_role = resolve_user_role(user.email, user.role)
+    business_unit = normalize_business_unit(user.business_unit)
             
     new_user = UserModel(
         email=user.email,
         full_name=user.full_name,
         password=get_password_hash(user.password),
-        business_unit=user.business_unit,
+        business_unit=business_unit,
         role=assigned_role
     )
     db.add(new_user)
@@ -136,11 +178,23 @@ async def register(user: UserRegister, db: Session = Depends(get_db)):
     }
 
 @router.post("/login", response_model=Token)
-async def login(user_credentials: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+async def login(
+    user_credentials: OAuth2PasswordRequestForm = Depends(),
+    business_unit: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
     user = db.query(UserModel).filter(UserModel.email == user_credentials.username).first()
     if not user or not user.is_active or not verify_password(user_credentials.password, user.password):
         raise HTTPException(status_code=401, detail="Invalid credentials")
-        
+
+    if business_unit and user.business_unit.strip().casefold() != business_unit.strip().casefold():
+        raise HTTPException(status_code=403, detail="Selected business unit does not match this account.")
+
+    if is_authorized_admin_email(user.email):
+        raise HTTPException(
+            status_code=403,
+            detail="Approved administrator accounts must sign in with Google.",
+        )
     user.last_login = datetime.utcnow()
     db.commit()
     
@@ -197,21 +251,32 @@ async def google_login(request: GoogleLoginRequest, db: Session = Depends(get_db
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is disabled.")
 
     if not user:
+        business_unit = normalize_business_unit(request.business_unit or "Enterprise Legal")
         user = UserModel(
             email=email,
             full_name=(claims.get("name") or email.split("@", 1)[0]).strip(),
             password=get_password_hash(secrets.token_urlsafe(32)),
-            business_unit="Enterprise Legal",
-            role="Compliance Officer",
+            business_unit=business_unit,
+            role=resolve_user_role(email, "Compliance Officer", email_verified=True),
         )
         db.add(user)
+    elif (
+        request.business_unit
+        and user.business_unit.strip().casefold() != request.business_unit.strip().casefold()
+    ):
+        raise HTTPException(
+            status=status.HTTP_403_FORBIDDEN,
+            detail="Selected business unit does not match this account.",
+        )
+    elif is_authorized_admin_email(email) and user.role not in {"Admin", "General Counsel", "Senior Reviewer"}:
+        user.role = "Admin"
 
     user.last_login = datetime.utcnow()
     db.commit()
     db.refresh(user)
 
     access_token = create_access_token(
-        data={"sub": user.email, "role": user.role},
+        data={"sub": user.email, "role": user.role, "auth_provider": "google"},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     return {

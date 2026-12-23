@@ -11,6 +11,7 @@
 **/*.db
 **/*.sqlite*
 **/*.log
+*.pdf
 venv/
 .venv/
 frontend/dist/

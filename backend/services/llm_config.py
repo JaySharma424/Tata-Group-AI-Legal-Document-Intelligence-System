@@ -1,5 +1,163 @@
+import base64
+import hashlib
+import os
+
+from cryptography.fernet import Fernet, InvalidToken
+
 from backend.database import SessionLocal, engine
-from backend.models import SystemConfigModel
+from backend.models import BusinessUnitLLMConfigModel, SystemConfigModel
+
+SUPPORTED_LLM_PROVIDERS = {"nvidia", "gemini", "openai", "claude"}
+
+
+def _fernet() -> Fernet:
+    secret = os.getenv("LLM_CONFIG_ENCRYPTION_KEY") or os.getenv("JWT_SECRET", "")
+    if not secret:
+        raise RuntimeError("LLM_CONFIG_ENCRYPTION_KEY or JWT_SECRET must be configured.")
+    derived_key = hashlib.sha256(b"tata-ai-llm-config:" + secret.encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(derived_key))
+
+
+def encrypt_api_key(api_key: str) -> str:
+    return _fernet().encrypt(api_key.encode("utf-8")).decode("ascii")
+
+
+def decrypt_api_key(encrypted_key: str) -> str:
+    try:
+        return _fernet().decrypt(encrypted_key.encode("ascii")).decode("utf-8")
+    except (InvalidToken, UnicodeDecodeError) as exc:
+        raise RuntimeError("The stored provider key cannot be decrypted.") from exc
+
+
+def ensure_business_unit_llm_config_table():
+    BusinessUnitLLMConfigModel.__table__.create(bind=engine, checkfirst=True)
+
+
+def get_business_unit_llm_configs(business_unit: str) -> list[dict]:
+    ensure_business_unit_llm_config_table()
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(BusinessUnitLLMConfigModel)
+            .filter(BusinessUnitLLMConfigModel.business_unit == business_unit)
+            .order_by(BusinessUnitLLMConfigModel.provider.asc())
+            .all()
+        )
+        return [
+            {
+                "provider": row.provider,
+                "llm_model": row.llm_model,
+                "is_configured": bool(row.api_key_encrypted),
+                "is_active": bool(row.is_active),
+            }
+            for row in rows
+        ]
+    finally:
+        db.close()
+
+
+def get_business_unit_provider_config(business_unit: str, provider: str) -> dict:
+    ensure_business_unit_llm_config_table()
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(BusinessUnitLLMConfigModel)
+            .filter(
+                BusinessUnitLLMConfigModel.business_unit == business_unit,
+                BusinessUnitLLMConfigModel.provider == provider,
+            )
+            .first()
+        )
+        if not row:
+            return {"business_unit": business_unit, "provider": provider, "llm_model": "", "api_key": "", "is_active": False}
+        return {
+            "business_unit": row.business_unit,
+            "provider": row.provider,
+            "llm_model": row.llm_model,
+            "api_key": decrypt_api_key(row.api_key_encrypted),
+            "is_active": bool(row.is_active),
+        }
+    finally:
+        db.close()
+
+
+def update_business_unit_llm_config(
+    business_unit: str,
+    provider: str,
+    llm_model: str,
+    api_key: str | None,
+) -> dict:
+    normalized_provider = provider.strip().lower()
+    if normalized_provider not in SUPPORTED_LLM_PROVIDERS:
+        raise ValueError("Unsupported LLM provider.")
+    if not business_unit.strip() or not llm_model.strip():
+        raise ValueError("Business unit and model are required.")
+
+    ensure_business_unit_llm_config_table()
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(BusinessUnitLLMConfigModel)
+            .filter(
+                BusinessUnitLLMConfigModel.business_unit == business_unit,
+                BusinessUnitLLMConfigModel.provider == normalized_provider,
+            )
+            .first()
+        )
+        clean_key = api_key.strip() if api_key and api_key.strip() else None
+        if not row and not clean_key:
+            raise ValueError("A provider API key is required for the first configuration.")
+        if not row:
+            row = BusinessUnitLLMConfigModel(
+                business_unit=business_unit,
+                provider=normalized_provider,
+                llm_model=llm_model.strip(),
+                api_key_encrypted=encrypt_api_key(clean_key),
+            )
+            db.add(row)
+        else:
+            row.llm_model = llm_model.strip()
+            if clean_key:
+                row.api_key_encrypted = encrypt_api_key(clean_key)
+
+        for configured_provider in (
+            db.query(BusinessUnitLLMConfigModel)
+            .filter(BusinessUnitLLMConfigModel.business_unit == business_unit)
+            .all()
+        ):
+            configured_provider.is_active = False
+        row.is_active = True
+        db.commit()
+        db.refresh(row)
+        return {
+            "business_unit": row.business_unit,
+            "provider": row.provider,
+            "llm_model": row.llm_model,
+            "is_configured": bool(row.api_key_encrypted),
+            "is_active": bool(row.is_active),
+        }
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def create_chat_model(provider: str, model: str, api_key: str, *, temperature: float = 0):
+    normalized_provider = provider.strip().lower()
+    if normalized_provider == "nvidia":
+        from langchain_nvidia_ai_endpoints import ChatNVIDIA
+        return ChatNVIDIA(model=model, api_key=api_key, temperature=temperature)
+    if normalized_provider == "gemini":
+        from langchain_google_genai import ChatGoogleGenerativeAI
+        return ChatGoogleGenerativeAI(model=model, google_api_key=api_key, temperature=temperature)
+    if normalized_provider == "openai":
+        from langchain_openai import ChatOpenAI
+        return ChatOpenAI(model=model, api_key=api_key, temperature=temperature)
+    if normalized_provider == "claude":
+        from langchain_anthropic import ChatAnthropic
+        return ChatAnthropic(model=model, api_key=api_key, temperature=temperature)
+    raise ValueError("Unsupported LLM provider.")
 
 def ensure_system_config_table():
     """Ensure SystemConfigModel table exists in PostgreSQL.
@@ -13,11 +171,41 @@ def ensure_system_config_table():
         # Table may already exist or other transient errors - not critical
         pass
 
-def get_llm_config():
+def get_llm_config(business_unit: str | None = None):
     """
-    Retrieves active LLM configuration STRICTLY from the PostgreSQL database.
-    Environment variable fallbacks have been removed to ensure Admin Portal supremacy.
+    Returns the active provider for a business unit, or the legacy system config
+    for existing non-extraction features that have not yet been business-unit scoped.
     """
+    if business_unit:
+        ensure_business_unit_llm_config_table()
+        db = SessionLocal()
+        try:
+            config = (
+                db.query(BusinessUnitLLMConfigModel)
+                .filter(
+                    BusinessUnitLLMConfigModel.business_unit == business_unit,
+                    BusinessUnitLLMConfigModel.is_active.is_(True),
+                )
+                .first()
+            )
+            if not config:
+                return {
+                    "business_unit": business_unit,
+                    "provider": "",
+                    "llm_model": "",
+                    "api_key": "",
+                    "is_configured": False,
+                }
+            return {
+                "business_unit": config.business_unit,
+                "provider": config.provider,
+                "llm_model": config.llm_model,
+                "api_key": decrypt_api_key(config.api_key_encrypted),
+                "is_configured": bool(config.api_key_encrypted),
+            }
+        finally:
+            db.close()
+
     db = SessionLocal()
     try:
         # Ensure table exists before querying

@@ -1,0 +1,421 @@
+from types import SimpleNamespace
+import asyncio
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from backend.api.v1 import admin_routes
+from backend.api.v1 import auth
+from backend.api.v1 import chat
+from backend.api.v1.admin_auth import check_is_admin, resolve_user_role
+from backend.api.v1.documents import _get_accessible_document
+from backend.api.v1 import review
+from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService
+from backend.models import AuditLogModel, BusinessUnitLLMConfigModel, ClauseModel, DocumentModel, PipelineEventModel
+from backend.services import llm_config
+
+
+def test_display_name_or_email_substring_does_not_grant_admin_access():
+    user = SimpleNamespace(
+        email="alex.admin@example.com",
+        full_name="Alex Admin",
+        role="Compliance Officer",
+    )
+
+    assert not check_is_admin(user)
+    with pytest.raises(HTTPException) as error:
+        admin_routes.require_admin_user(user)
+    assert error.value.status_code == 403
+
+
+def test_authorized_admin_role_can_access_admin_routes():
+    user = SimpleNamespace(
+        email="reviewer@example.com",
+        full_name="Legal Reviewer",
+        role="Admin",
+    )
+
+    assert admin_routes.require_admin_user(user) is user
+
+
+def test_admin_roles_are_assigned_only_to_exact_allowlisted_emails():
+    assert resolve_user_role("admin@tata.com", "Compliance Officer") == "Compliance Officer"
+    assert resolve_user_role(
+        "legal.admin@tata.com",
+        "Compliance Officer",
+        email_verified=True,
+    ) == "Admin"
+    assert resolve_user_role("alex.admin@example.com", "Admin") == "Compliance Officer"
+    assert resolve_user_role(
+        "reviewer@example.com",
+        "Senior Reviewer",
+        email_verified=True,
+    ) == "Senior Reviewer"
+
+
+def test_allowlisted_admin_cannot_register_with_an_unverified_email():
+    request = auth.UserRegister(
+        email="legal.admin@tata.com",
+        password="test-password",
+        full_name="Admin",
+        business_unit="Enterprise Legal",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(auth.register(request, db=None))
+
+    assert error.value.status_code == 403
+
+
+def test_allowlisted_admin_token_requires_google_authentication(monkeypatch):
+    monkeypatch.setattr(
+        auth.jwt,
+        "decode",
+        lambda *_args, **_kwargs: {"sub": "legal.admin@tata.com"},
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(auth.get_current_user("unsigned-provider-token", db=None))
+
+    assert error.value.status_code == 401
+
+
+def test_password_login_rejects_a_mismatched_business_unit(monkeypatch):
+    user = SimpleNamespace(
+        email="analyst@example.com",
+        password="hashed-password",
+        business_unit="Legal",
+        role="Compliance Officer",
+        is_active=True,
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return user
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+    monkeypatch.setattr(auth, "verify_password", lambda *_args: True)
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(auth.login(
+            SimpleNamespace(username=user.email, password="password"),
+            business_unit="Procurement",
+            db=Database(),
+        ))
+
+    assert error.value.status_code == 403
+
+
+def test_verified_google_admin_login_sets_admin_role_and_token_provider(monkeypatch):
+    token_data = {}
+
+    class Query:
+        def filter(self, *_args):
+            return self
+
+        def first(self):
+            return None
+
+    class Database:
+        def query(self, *_args):
+            return Query()
+
+        def add(self, user):
+            self.user = user
+
+        def commit(self):
+            pass
+
+        def refresh(self, _user):
+            pass
+
+    monkeypatch.setattr(auth, "GOOGLE_CLIENT_ID", "test-client")
+    monkeypatch.setattr(
+        auth.id_token,
+        "verify_oauth2_token",
+        lambda *_args, **_kwargs: {
+            "email": "legal.admin@tata.com",
+            "email_verified": True,
+            "name": "Admin",
+        },
+    )
+    monkeypatch.setattr(auth, "get_password_hash", lambda _password: "hashed-password")
+    monkeypatch.setattr(
+        auth,
+        "create_access_token",
+        lambda data, **_kwargs: (token_data.update(data) or "access-token"),
+    )
+
+    response = asyncio.run(
+        auth.google_login(
+            auth.GoogleLoginRequest(credential="verified-google-credential"),
+            db=Database(),
+        )
+    )
+
+    assert response["user"]["role"] == "Admin"
+    assert token_data["auth_provider"] == "google"
+
+
+def test_llm_config_never_returns_key_material(monkeypatch):
+    secret = "sensitive-provider-key"
+    monkeypatch.setattr(
+        admin_routes,
+        "get_business_unit_llm_configs",
+        lambda _business_unit: [{
+            "provider": "gemini",
+            "llm_model": "gemini-test",
+            "is_configured": True,
+            "is_active": True,
+        }],
+    )
+    monkeypatch.setattr(
+        admin_routes,
+        "update_business_unit_llm_config",
+        lambda **_: {
+            "business_unit": "Enterprise Legal",
+            "provider": "gemini",
+            "llm_model": "gemini-test",
+            "is_configured": True,
+            "is_active": True,
+        },
+    )
+
+    get_result = asyncio.run(admin_routes.get_config("Enterprise Legal"))
+    post_result = asyncio.run(admin_routes.update_config(admin_routes.LLMConfigRequest(
+        business_unit="Enterprise Legal",
+        provider="gemini",
+        api_key=secret,
+        llm_model="gemini-test",
+    )))
+
+    assert get_result["is_configured"] is True
+    assert get_result["providers"][0]["provider"] == "gemini"
+    assert secret not in str(get_result)
+    assert secret not in str(post_result)
+
+
+def test_provider_keys_are_encrypted_before_storage(monkeypatch):
+    secret = "provider-key-that-must-not-be-plaintext"
+    monkeypatch.setenv("LLM_CONFIG_ENCRYPTION_KEY", "dedicated-test-encryption-secret")
+
+    encrypted = llm_config.encrypt_api_key(secret)
+
+    assert secret not in encrypted
+    assert llm_config.decrypt_api_key(encrypted) == secret
+
+
+def test_business_unit_config_does_not_fall_back_to_global_key(monkeypatch):
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return None
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(llm_config, "ensure_business_unit_llm_config_table", lambda: None)
+    monkeypatch.setattr(llm_config, "SessionLocal", Database)
+    monkeypatch.setattr(
+        llm_config,
+        "SystemConfigModel",
+        type("LegacyConfig", (), {"api_key": "global-key", "llm_model": "old-model"}),
+    )
+
+    result = llm_config.get_llm_config("Procurement")
+
+    assert result["api_key"] == ""
+    assert result["is_configured"] is False
+
+
+def test_provider_configs_are_encrypted_and_isolated_by_business_unit(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    BusinessUnitLLMConfigModel.__table__.create(bind=engine, checkfirst=True)
+    monkeypatch.setattr(llm_config, "engine", engine)
+    monkeypatch.setattr(llm_config, "SessionLocal", sessionmaker(bind=engine, autoflush=False))
+    monkeypatch.setenv("LLM_CONFIG_ENCRYPTION_KEY", "unit-test-encryption-secret")
+    try:
+        llm_config.update_business_unit_llm_config(
+            "Legal",
+            "claude",
+            "claude-test",
+            "claude-provider-secret",
+        )
+        llm_config.update_business_unit_llm_config(
+            "Procurement",
+            "openai",
+            "gpt-test",
+            "openai-provider-secret",
+        )
+
+        legal = llm_config.get_llm_config("Legal")
+        procurement = llm_config.get_llm_config("Procurement")
+
+        assert (legal["provider"], legal["api_key"]) == ("claude", "claude-provider-secret")
+        assert (procurement["provider"], procurement["api_key"]) == ("openai", "openai-provider-secret")
+        with llm_config.SessionLocal() as db:
+            stored = db.query(BusinessUnitLLMConfigModel).all()
+            assert all(row.api_key_encrypted not in {"claude-provider-secret", "openai-provider-secret"} for row in stored)
+    finally:
+        engine.dispose()
+
+
+def test_reasoning_does_not_report_success_when_provider_fails(monkeypatch):
+    monkeypatch.setattr(
+        "backend.document_pipeline.clause_extraction.reasoning_service.get_llm_config",
+        lambda _business_unit: {
+            "provider": "openai",
+            "llm_model": "gpt-test",
+            "api_key": "test-key",
+        },
+    )
+    monkeypatch.setattr(
+        "backend.document_pipeline.clause_extraction.reasoning_service.create_chat_model",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("provider unavailable")),
+    )
+
+    with pytest.raises(RuntimeError, match="LLM evaluation failed for openai"):
+        LegalReasoningService().evaluate_risk_and_reasoning(
+            [{"clause_type": "Liability", "extracted_text": "Sample clause"}],
+            business_unit="Legal",
+        )
+
+
+def test_document_access_is_scoped_to_the_authenticated_business_unit():
+    document = SimpleNamespace(business_unit="Procurement")
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return document
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+    user = SimpleNamespace(
+        email="analyst@example.com",
+        business_unit="Legal",
+        role="Compliance Officer",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        _get_accessible_document(Database(), "job-1", user)
+
+    assert error.value.status_code == 403
+
+
+def test_chat_rejects_documents_from_other_business_units(monkeypatch):
+    document = SimpleNamespace(job_id="job-1", business_unit="Procurement")
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return document
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+    monkeypatch.setattr(chat, "get_llm_config", lambda _business_unit: {
+        "provider": "gemini",
+        "llm_model": "gemini-test",
+        "api_key": "test-key",
+    })
+    user = SimpleNamespace(
+        email="analyst@example.com",
+        business_unit="Legal",
+        role="Compliance Officer",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(chat.chat_with_legal_rag(
+            chat.ChatRequest(query="Summarize this document", document_id="job-1"),
+            user,
+            Database(),
+        ))
+
+    assert error.value.status_code == 403
+
+
+def test_admin_document_directory_includes_pipeline_and_review_status():
+    document = SimpleNamespace(
+        job_id="job-1",
+        id=1,
+        review_status="PENDING_REVIEW",
+        uploaded_by="user@example.com",
+        filename="contract.pdf",
+        business_unit="Procurement",
+        document_category="Vendor Agreement",
+        document_type="MSA",
+        confidentiality_level="Confidential",
+        review_priority="High",
+        requires_manual_review=False,
+        created_at=None,
+        ocr_confidence=0,
+        pages=1,
+    )
+    event = SimpleNamespace(
+        step="FAILED",
+        progress=100,
+        message="Document processing failed.",
+    )
+
+    class Query:
+        def __init__(self, rows=None):
+            self.rows = rows or []
+
+        def filter(self, *_conditions):
+            return self
+
+        def order_by(self, *_columns):
+            return self
+
+        def all(self):
+            return self.rows
+
+        def first(self):
+            return self.rows[0] if self.rows else None
+
+        def count(self):
+            return len(self.rows)
+
+    class Database:
+        def query(self, model):
+            if model is DocumentModel:
+                return Query([document])
+            if model is PipelineEventModel:
+                return Query([event])
+            return Query()
+
+    result = asyncio.run(review.get_admin_all_documents(
+        SimpleNamespace(email="admin@example.com", role="Admin"),
+        Database(),
+    ))
+
+    assert result["total_documents"] == 1
+    assert result["documents"][0]["processing_status"] == "FAILED"
+    assert result["documents"][0]["status"] == "PENDING_REVIEW"

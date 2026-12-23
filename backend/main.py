@@ -26,7 +26,11 @@ def ensure_database_schema_upgrades():
                 ALTER TABLE extracted_clauses 
                 ADD COLUMN IF NOT EXISTS rag_reference_used VARCHAR(255) DEFAULT 'POL-IND-2026-01';
             """))
-            print("✅ Database schema verified: 'proposed_redline' and 'rag_reference_used' columns exist.")
+            connection.execute(text("""
+                ALTER TABLE documents
+                ADD COLUMN IF NOT EXISTS review_status VARCHAR(80) NOT NULL DEFAULT 'PENDING_REVIEW';
+            """))
+            print("✅ Database schema verified: document review status and clause metadata columns exist.")
     except Exception as e:
         print(f"⚠️ Schema migration notice: {e}")
 

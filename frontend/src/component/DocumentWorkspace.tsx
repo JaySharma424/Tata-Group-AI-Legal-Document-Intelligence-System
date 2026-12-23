@@ -26,11 +26,21 @@ const getSessionUser = () => {
   return "demo1@tata.com";
 };
 
+const getSessionBusinessUnit = () => {
+  try {
+    const storedUser = sessionStorage.getItem('user');
+    const user = storedUser ? JSON.parse(storedUser) : null;
+    return user?.business_unit || user?.businessUnit || 'Enterprise Legal';
+  } catch {
+    return 'Enterprise Legal';
+  }
+};
+
 export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHistoryJobId }) => {
   const [activeTab, setActiveTab] = useState<'clauses' | 'ocr' | 'parsing' | 'ragas'>('clauses');
 
   const [file, setFile] = useState<File | null>(null);
-  const [businessUnit, setBusinessUnit] = useState('Procurement');
+  const [businessUnit] = useState(getSessionBusinessUnit);
   const [category, setCategory] = useState('Vendor Agreement');
   
   const [documentType, setDocumentType] = useState('Master Services Agreement');
@@ -55,8 +65,6 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
 
   // LLM Configuration Check & Quick-Key Setup Modal States
   const [isConfigured, setIsConfigured] = useState<boolean | null>(null);
-  const [runtimeApiKey, setRuntimeApiKey] = useState('');
-  const [isSavingKey, setIsSavingKey] = useState(false);
   
   const currentUser = getSessionUser();
 
@@ -78,37 +86,13 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
   const checkLLMConfig = async () => {
     try {
       const token = sessionStorage.getItem('access_token');
-      const res = await axios.get(`${API_BASE_URL}/admin/llm-config`, {
+      const res = await axios.get(`${API_BASE_URL}/documents/llm-config`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       setIsConfigured(res.data?.is_configured ?? false);
     } catch (err) {
       console.error('Failed to check LLM config:', err);
       setIsConfigured(false);
-    }
-  };
-
-  const handleSaveQuickKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!runtimeApiKey.trim()) return;
-    setIsSavingKey(true);
-    try {
-      const token = sessionStorage.getItem('access_token');
-      await axios.post(`${API_BASE_URL}/admin/llm-config`, {
-        api_key: runtimeApiKey.trim(),
-        llm_model: "gemini-2.0-flash-lite",
-        embedding_model: "gemini-embedding-001"
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setIsConfigured(true);
-      setRuntimeApiKey('');
-      alert('Success: Active Gemini API Key configured successfully!');
-    } catch (err) {
-      console.error('Failed to save key:', err);
-      alert('Failed to save API key. Please check your credentials.');
-    } finally {
-      setIsSavingKey(false);
     }
   };
 
@@ -146,13 +130,13 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
   };
 
   // Convert HTTP API URL to WebSocket protocol safely
-  const getWebSocketUrl = (jobId: string) => {
+  const getWebSocketUrl = (jobId: string, ticket: string) => {
     const httpUrl = API_BASE_URL.startsWith('http')
       ? API_BASE_URL
       : `${window.location.protocol}//${window.location.host}${API_BASE_URL}`;
     const wsProtocol = httpUrl.startsWith('https') ? 'wss:' : 'ws:';
     const cleanUrl = httpUrl.replace(/^https?:\/\//, '').replace(/\/+$/, '');
-    return `${wsProtocol}//${cleanUrl}/documents/ws/${jobId}`;
+    return `${wsProtocol}//${cleanUrl}/documents/ws/${jobId}?ticket=${encodeURIComponent(ticket)}`;
   };
 
   const handleUpload = async (e: React.FormEvent) => {
@@ -198,37 +182,46 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
 
       // 1. Establish Real-Time WebSocket Connection
       let wsCompleted = false;
-      const wsUrl = getWebSocketUrl(jobId);
-      const ws = new WebSocket(wsUrl);
-      activeWsRef.current = ws;
+      let streamTicket = '';
+      try {
+        const ticketResponse = await axios.post(`${API_BASE_URL}/documents/${jobId}/stream-ticket`);
+        streamTicket = ticketResponse.data?.ticket || '';
+      } catch (ticketError) {
+        console.warn('Secure processing stream unavailable; switching to polling.', ticketError);
+      }
+      if (streamTicket) {
+        const wsUrl = getWebSocketUrl(jobId, streamTicket);
+        const ws = new WebSocket(wsUrl);
+        activeWsRef.current = ws;
 
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.stage) setPipelineStage(data.stage);
-          if (data.message) setPipelineMessage(data.message);
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.stage) setPipelineStage(data.stage);
+            if (data.message) setPipelineMessage(data.message);
 
-          if (data.step === "COMPLETED") {
-            wsCompleted = true;
-            ws.close();
-            loadDocumentFromHistory(jobId);
-            window.dispatchEvent(new Event('audit_updated'));
-            setLoading(false);
-            setActiveTab('clauses');
-          } else if (data.step === "FAILED") {
-            wsCompleted = true;
-            ws.close();
-            setLoading(false);
-            alert(data.message || 'Document processing failed.');
+            if (data.step === "COMPLETED") {
+              wsCompleted = true;
+              ws.close();
+              loadDocumentFromHistory(jobId);
+              window.dispatchEvent(new Event('audit_updated'));
+              setLoading(false);
+              setActiveTab('clauses');
+            } else if (data.step === "FAILED") {
+              wsCompleted = true;
+              ws.close();
+              setLoading(false);
+              alert(data.message || 'Document processing failed.');
+            }
+          } catch (err) {
+            console.error('WebSocket message parsing error:', err);
           }
-        } catch (err) {
-          console.error('WebSocket message parsing error:', err);
-        }
-      };
+        };
 
-      ws.onerror = () => {
-        console.warn('WebSocket connection failed; switching to polling fallback.');
-      };
+        ws.onerror = () => {
+          console.warn('WebSocket connection failed; switching to polling fallback.');
+        };
+      }
 
       // 2. Resilient Polling Fallback (ensures UI finishes even if WebSockets are blocked by proxies)
       const startTime = Date.now();
@@ -373,7 +366,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
   return (
     <div className="p-8 space-y-8 min-h-screen text-slate-200 font-sans max-w-7xl mx-auto bg-[#000D1A] relative">
       
-      {/* BLOCKING LLM CONFIGURATION MODAL */}
+      {/* BUSINESS-UNIT PROVIDER CONFIGURATION NOTICE */}
       {isConfigured === false && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
           <div className="bg-[#00182C] border border-[#002B49] rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-4">
@@ -382,34 +375,12 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
                 <ShieldAlert className="w-6 h-6" />
               </div>
               <div>
-                <h2 className="text-base font-bold text-white">LLM API Key Required</h2>
-                <p className="text-xs text-slate-400">No active Gemini API key is configured in PostgreSQL.</p>
+                <h2 className="text-base font-bold text-white">Provider Setup Required</h2>
+                <p className="text-xs text-slate-400">
+                  No extraction provider is active for {businessUnit}. Ask an administrator to configure a provider for this business unit.
+                </p>
               </div>
             </div>
-
-            <form onSubmit={handleSaveQuickKey} className="space-y-3 pt-2">
-              <div>
-                <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">
-                  Enter Gemini API Key
-                </label>
-                <input 
-                  type="password"
-                  value={runtimeApiKey}
-                  onChange={(e) => setRuntimeApiKey(e.target.value)}
-                  placeholder="AIzaSy..."
-                  required
-                  className="w-full bg-[#001021] border border-[#002B49] rounded-xl p-3 text-sm text-white focus:border-[#00A3E0] outline-none font-mono"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={isSavingKey}
-                className="w-full bg-[#00A3E0] hover:bg-[#0082B3] text-[#001021] font-black py-3 rounded-xl transition-all cursor-pointer uppercase tracking-wider text-xs flex items-center justify-center gap-2"
-              >
-                {isSavingKey ? 'Configuring AI Engine...' : 'Save & Initialize Workspace'}
-              </button>
-            </form>
           </div>
         </div>
       )}
@@ -463,11 +434,9 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <label className="block text-slate-400 text-xs font-bold uppercase tracking-wider">Business Unit</label>
-                    <select value={businessUnit} onChange={(e) => setBusinessUnit(e.target.value)} className="w-full bg-[#001021] p-2.5 rounded-xl border border-[#002B49] text-slate-200 focus:border-[#00A3E0] outline-none text-xs font-medium">
-                      <option value="Procurement">Procurement</option>
-                      <option value="Legal">Legal & Compliance</option>
-                      <option value="Corporate Strategy">Corporate Strategy</option>
-                    </select>
+                    <div className="w-full bg-[#001021] p-2.5 rounded-xl border border-[#002B49] text-slate-200 text-xs font-medium" aria-label="Your business unit">
+                      {businessUnit}
+                    </div>
                   </div>
 
                   <div className="space-y-1.5">

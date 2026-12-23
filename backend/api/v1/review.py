@@ -3,31 +3,19 @@ from datetime import datetime, timezone
 from typing import Optional, List, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 from backend.database import get_db
-from backend.models import DocumentModel, ClauseModel, AuditLogModel, UserModel
+from backend.models import DocumentModel, ClauseModel, AuditLogModel, PipelineEventModel, UserModel
 from backend.api.v1.auth import get_current_user  
+from backend.api.v1.admin_auth import check_is_admin
 
 router = APIRouter()
-
-AUTHORIZED_ADMIN_EMAILS = [
-    "admin@tata.com",
-    "generalcounsel@tata.com",
-    "senior.reviewer@tata.com"
-]
-
-def check_is_admin(user: UserModel) -> bool:
-    """Helper to verify if a user has admin privileges via role or authorized email."""
-    email_lower = user.email.lower() if user.email else ""
-    is_role_admin = user.role in ["Admin", "General Counsel", "Senior Reviewer"]
-    is_email_admin = email_lower in AUTHORIZED_ADMIN_EMAILS
-    return is_role_admin or is_email_admin
 
 # ==================== PYDANTIC SCHEMAS ====================
 
 class ReviewActionRequest(BaseModel):
-    job_id: str
+    job_id: str = Field(validation_alias=AliasChoices("job_id", "document_id"))
     action: str = Field(..., pattern="^(ACCEPT|REJECT|EDIT|ESCALATE)$")
     comment: Optional[str] = None
     comments: Optional[str] = None
@@ -85,6 +73,12 @@ async def process_review_action(
     doc = db.query(DocumentModel).filter(DocumentModel.job_id == target_job_id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found.")
+    if (
+        not check_is_admin(current_user)
+        and (doc.business_unit or "").strip().casefold()
+        != (current_user.business_unit or "").strip().casefold()
+    ):
+        raise HTTPException(status_code=403, detail="This document belongs to another business unit.")
     
     action_upper = payload.action.upper()
     comment_text = payload.comment or payload.comments or f"Document reviewed with status: {action_upper}"
@@ -101,7 +95,7 @@ async def process_review_action(
                     db_clause.edited_at = datetime.now(timezone.utc)
                     db_clause.edited_by = current_user.id
 
-    doc.status = action_upper
+    doc.review_status = action_upper
     if action_upper == "ESCALATE":
         doc.requires_manual_review = True
         doc.review_priority = "HIGH"
@@ -140,60 +134,64 @@ async def get_admin_all_documents(
             detail="Access denied. Admin credentials required."
         )
 
-    try:
-        documents = db.query(DocumentModel).order_by(DocumentModel.created_at.desc()).all()
-    except Exception:
-        documents = []
+    documents = db.query(DocumentModel).order_by(DocumentModel.created_at.desc()).all()
 
     result = []
     for doc in documents:
-        try:
-            job_id = getattr(doc, 'job_id', str(doc.id) if hasattr(doc, 'id') else '')
-            audit_logs = db.query(AuditLogModel).filter(
-                AuditLogModel.job_id == job_id
-            ).order_by(AuditLogModel.timestamp.desc()).all()
-            
-            latest_action = getattr(doc, 'status', None) or (audit_logs[0].action if audit_logs else "PENDING_REVIEW")
+        job_id = doc.job_id
+        audit_logs = db.query(AuditLogModel).filter(
+            AuditLogModel.job_id == job_id
+        ).order_by(AuditLogModel.timestamp.desc()).all()
+        latest_pipeline_event = (
+            db.query(PipelineEventModel)
+            .filter(PipelineEventModel.job_id == job_id)
+            .order_by(PipelineEventModel.id.desc())
+            .first()
+        )
+        high_risk_count = db.query(ClauseModel).filter(
+            ClauseModel.job_id == job_id,
+            ClauseModel.risk_level == "HIGH",
+        ).count()
+        total_clauses = db.query(ClauseModel).filter(ClauseModel.job_id == job_id).count()
 
-            high_risk_count = db.query(ClauseModel).filter(
-                ClauseModel.job_id == job_id, 
-                ClauseModel.risk_level == "HIGH"
-            ).count()
-            total_clauses = db.query(ClauseModel).filter(ClauseModel.job_id == job_id).count()
+        review_status = doc.review_status or "PENDING_REVIEW"
+        if review_status == "PENDING_REVIEW" and audit_logs:
+            review_status = audit_logs[0].action
 
-            uploader = getattr(doc, 'uploaded_by', None) or getattr(doc, 'uploader_email', None) or "User"
-            filename = getattr(doc, 'filename', None) or getattr(doc, 'file_name', None) or "Contract.pdf"
-            pages = getattr(doc, 'pages', None) or getattr(doc, 'page_count', 1)
-
-            result.append({
-                "job_id": job_id,
-                "file_name": filename,
-                "uploader_email": uploader,
-                "business_unit": getattr(doc, 'business_unit', "Enterprise Legal") or "Enterprise Legal",
-                "document_category": getattr(doc, 'document_category', "Vendor Agreement") or "Vendor Agreement",
-                "document_type": getattr(doc, 'document_type', "Master Services Agreement") or "Master Services Agreement",
-                "confidentiality_level": getattr(doc, 'confidentiality_level', "Confidential") or "Confidential",
-                "review_priority": getattr(doc, 'review_priority', "Normal") or "Normal",
-                "requires_manual_review": getattr(doc, 'requires_manual_review', False),
-                "created_at": doc.created_at.isoformat() if hasattr(doc, 'created_at') and doc.created_at else datetime.now(timezone.utc).isoformat(),
-                "status": latest_action,
-                "ocr_confidence": getattr(doc, 'ocr_confidence', 95.0) or 95.0,
-                "page_count": pages,
-                "high_risk_count": high_risk_count,
-                "total_clauses": total_clauses,
-                "audit_trail": [
-                    {
-                        "id": getattr(log, 'id', 0),
-                        "action": getattr(log, 'action', 'PENDING'),
-                        "user_email": getattr(log, 'user_email', uploader),
-                        "notes": getattr(log, 'notes', '') or getattr(log, 'reviewer_comment', '') or "",
-                        "timestamp": log.timestamp.isoformat() if hasattr(log, 'timestamp') and log.timestamp else datetime.now(timezone.utc).isoformat()
-                    } for log in audit_logs
-                ]
-            })
-        except Exception as inner_e:
-            print(f"Error parsing document row: {inner_e}")
-            continue
+        result.append({
+            "job_id": job_id,
+            "file_name": doc.filename,
+            "uploader_email": doc.uploaded_by or "User",
+            "business_unit": doc.business_unit,
+            "document_category": doc.document_category,
+            "document_type": doc.document_type,
+            "confidentiality_level": doc.confidentiality_level,
+            "review_priority": doc.review_priority,
+            "requires_manual_review": doc.requires_manual_review,
+            "created_at": doc.created_at.isoformat() if doc.created_at else None,
+            "status": review_status,
+            "processing_status": (
+                latest_pipeline_event.step
+                if latest_pipeline_event and latest_pipeline_event.step in {"COMPLETED", "FAILED"}
+                else "PROCESSING" if latest_pipeline_event else "QUEUED"
+            ),
+            "processing_step": latest_pipeline_event.step if latest_pipeline_event else "QUEUED",
+            "processing_progress": latest_pipeline_event.progress if latest_pipeline_event else 0,
+            "processing_message": latest_pipeline_event.message if latest_pipeline_event else "Waiting for processing to start.",
+            "ocr_confidence": doc.ocr_confidence or 0.0,
+            "page_count": doc.pages or 0,
+            "high_risk_count": high_risk_count,
+            "total_clauses": total_clauses,
+            "audit_trail": [
+                {
+                    "id": log.id,
+                    "action": log.action,
+                    "user_email": log.user_email,
+                    "notes": log.notes or log.reviewer_comment or "",
+                    "timestamp": log.timestamp.isoformat() if log.timestamp else None,
+                } for log in audit_logs
+            ],
+        })
 
     return {"total_documents": len(result), "documents": result}
 
@@ -216,7 +214,7 @@ async def execute_admin_review_action(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    doc.status = f"ADMIN_{action_upper}"
+    doc.review_status = f"ADMIN_{action_upper}"
     if action_upper == "MANUAL_REVIEW":
         doc.requires_manual_review = True
         doc.review_priority = "HIGH"

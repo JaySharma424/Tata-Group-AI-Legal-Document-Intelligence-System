@@ -6,7 +6,7 @@ import tempfile
 import time
 import numpy as np
 import fitz  # PyMuPDF
-from typing import Callable
+from typing import Callable, TypedDict
 from langgraph.graph import END, StateGraph
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,25 @@ from backend.models import DocumentModel, ClauseModel, PipelineEventModel
 from backend.services.rag_service import RAGKnowledgeService
 from backend.document_pipeline.normalization.normalization_service import ClauseNormalizationService
 from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService
+
+class DocumentPipelineState(TypedDict, total=False):
+    job_id: str
+    filename: str
+    file_path: str
+    user_email: str
+    user_role: str
+    business_unit: str
+    db: Session
+    rag_service: RAGKnowledgeService
+    normalization_service: ClauseNormalizationService
+    reasoning_service: LegalReasoningService
+    pages_data: list
+    overall_confidence: float
+    pages_count: int
+    structured_chunks: list
+    enriched_candidates: list
+    final_clauses: list
+    persisted_clause_count: int
 
 def publish_pipeline_event(
     db: Session,
@@ -455,7 +474,7 @@ def _persist_results_node(state: dict) -> dict:
         "Committing analysis results to the database.", _persist_results_operation,
     )
 
-_legal_pipeline = StateGraph(dict)
+_legal_pipeline = StateGraph(DocumentPipelineState)
 _legal_pipeline.add_node("extract_text", _extract_text_node)
 _legal_pipeline.add_node("segment_clauses", _segment_clauses_node)
 _legal_pipeline.add_node("retrieve_policies", _retrieve_policies_node)

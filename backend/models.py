@@ -1,5 +1,5 @@
 import datetime
-from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, ForeignKey, Text
+from sqlalchemy import Column, Integer, String, Float, DateTime, Boolean, ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from backend.database import Base
 
@@ -89,7 +89,8 @@ class DocumentModel(Base):
     ragas_answer_correctness = Column(Float, nullable=True, default=0.0)
     
     llm_model_used = Column(String, default="nvidia/nemotron-3.5-lightning-30b-a3b")
-    api_key_masked = Column(String, default="...N/A")
+    api_key_masked = Column(String, default="Not configured")
+    review_status = Column(String, nullable=False, default="PENDING_REVIEW")
     
     uploaded_by = Column(String, ForeignKey("users.email", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
@@ -174,4 +175,20 @@ class SystemConfigModel(Base):
     embedding_model = Column(String, default="gemini-embedding-001")
     api_key = Column(String, nullable=True)
     
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+
+class BusinessUnitLLMConfigModel(Base):
+    __tablename__ = "business_unit_llm_configs"
+    __table_args__ = (
+        UniqueConstraint("business_unit", "provider", name="uq_business_unit_llm_provider"),
+        {"extend_existing": True},
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    business_unit = Column(String, nullable=False, index=True)
+    provider = Column(String, nullable=False)
+    llm_model = Column(String, nullable=False)
+    api_key_encrypted = Column(Text, nullable=False)
+    is_active = Column(Boolean, nullable=False, default=False)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)

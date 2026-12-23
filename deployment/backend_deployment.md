@@ -39,6 +39,10 @@ repository or command history:
   verify that it points to the intended PostgreSQL database.
 * `JWT_SECRET` — required for signing and verifying authentication tokens.
 * `GEMINI_API_KEY` — required for Gemini-powered document analysis.
+* `LLM_CONFIG_ENCRYPTION_KEY` — recommended dedicated secret for encrypting
+  business-unit provider keys stored in PostgreSQL. If omitted, the backend
+  derives an encryption key from `JWT_SECRET`; keep that secret stable while
+  encrypted provider keys exist.
 
 `NVIDIA_API_KEY` is optional. For hosted vector search, set `QDRANT_URL` and
 `QDRANT_API_KEY` in Secret Manager. Create a dedicated runtime identity and
@@ -47,7 +51,7 @@ grant it access to the required secrets:
 ```powershell
 $RUNTIME_SERVICE_ACCOUNT = "tata-ai-cloudrun@$PROJECT_ID.iam.gserviceaccount.com"
 gcloud iam service-accounts create tata-ai-cloudrun --project $PROJECT_ID
-foreach ($SECRET_NAME in @("DATABASE_URL", "JWT_SECRET", "GEMINI_API_KEY", "QDRANT_URL", "QDRANT_API_KEY")) {
+foreach ($SECRET_NAME in @("DATABASE_URL", "JWT_SECRET", "GEMINI_API_KEY", "LLM_CONFIG_ENCRYPTION_KEY", "QDRANT_URL", "QDRANT_API_KEY")) {
   gcloud secrets add-iam-policy-binding $SECRET_NAME `
     --member="serviceAccount:$RUNTIME_SERVICE_ACCOUNT" `
     --role="roles/secretmanager.secretAccessor" --project $PROJECT_ID
@@ -98,7 +102,7 @@ gcloud run deploy tata-ai-backend `
   --min 1 --no-cpu-throttling `
   --add-cloudsql-instances $INSTANCE_CONNECTION_NAME `
   --update-env-vars "GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID" `
-  --set-secrets "DATABASE_URL=DATABASE_URL:latest,JWT_SECRET=JWT_SECRET:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest"
+  --set-secrets "DATABASE_URL=DATABASE_URL:latest,JWT_SECRET=JWT_SECRET:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest,LLM_CONFIG_ENCRYPTION_KEY=LLM_CONFIG_ENCRYPTION_KEY:latest"
 ```
 
 If the Artifact Registry repository already exists, skip its creation. If no
@@ -122,6 +126,16 @@ and whose email is verified; it does not restrict email domains. In the Google
 Auth Platform, set the OAuth audience to **External** and publish the app to
 **In production** to allow users beyond the configured test-user list. Keep the
 requested scopes limited to `openid`, `email`, and `profile`.
+
+Admin access is enforced by backend roles and an exact email allowlist in
+`backend/api/v1/admin_auth.py`; a display name or email substring containing
+`admin` does not grant privileges. The supplied admin-screen example's
+`legal.admin@tata.com` address is explicitly allowlisted.
+
+Administrators configure one or more provider keys per business unit in the
+Admin portal. Keys are encrypted before storage; saving a provider activates it
+for that business unit. Uploads are restricted to the signed-in user's business
+unit and require an active provider configuration there.
 
 ### 2a. Seed and verify Qdrant
 
@@ -150,6 +164,12 @@ and the authenticated `/api/v1/monitoring/telemetry` response for Qdrant
 connection status and point count. Re-run the job after approved policy changes.
 The LangGraph dashboard uses sanitized node names, status, duration, and item
 counts persisted to PostgreSQL; it does not send document contents to LangSmith.
+The deployment can use Vertex AI for Gemini embeddings by setting
+`GEMINI_EMBEDDING_PROVIDER=vertexai`, `GOOGLE_CLOUD_PROJECT`, and
+`GOOGLE_CLOUD_LOCATION` on the backend and Qdrant sync job. Grant the runtime
+service account `roles/aiplatform.user` and enable `aiplatform.googleapis.com`.
+This uses Application Default Credentials for embeddings; Vertex AI quotas still
+apply. The regular Gemini API key remains available for document analysis.
 
 ### 3. Build and deploy the frontend
 
@@ -181,6 +201,9 @@ gcloud run services update tata-ai-backend `
 Open the frontend URL and check that the backend health endpoint responds at
 `YOUR_BACKEND_CLOUD_RUN_URL/`. Upload a small test document and confirm that
 processing progress and the final status appear in the app.
+
+For GitHub Actions deployment, configure Workload Identity Federation and the
+repository variables documented in [ci_cd_setup.md](ci_cd_setup.md).
 
 ## Render alternative
 
