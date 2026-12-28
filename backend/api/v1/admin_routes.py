@@ -110,6 +110,78 @@ async def approve_pending_user(
     }
 
 
+class UserApprovalRequest(BaseModel):
+    role: Literal[
+        "Admin",
+        "General Counsel",
+        "Senior Reviewer",
+        "Compliance Officer",
+        "Procurement Specialist",
+        "Legal Analyst",
+    ] = "Compliance Officer"
+
+
+@router.get("/admin/user-approvals")
+async def get_pending_user_approvals(
+    current_user: UserModel = Depends(require_owner_user),
+    db: Session = Depends(get_db),
+):
+    pending_users = (
+        db.query(UserModel)
+        .filter(UserModel.approval_status == "PENDING")
+        .order_by(UserModel.created_at.asc())
+        .all()
+    )
+    return {
+        "users": [
+            {
+                "id": user.id,
+                "full_name": user.full_name,
+                "email": user.email,
+                "business_unit": user.business_unit,
+                "requested_role": user.role,
+                "created_at": user.created_at,
+            }
+            for user in pending_users
+        ]
+    }
+
+
+@router.post("/admin/user-approvals/{user_id}/approve")
+async def approve_pending_user(
+    user_id: int,
+    request: UserApprovalRequest,
+    current_user: UserModel = Depends(require_owner_user),
+    db: Session = Depends(get_db),
+):
+    user = db.query(UserModel).filter(UserModel.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User registration not found.")
+    if user.approval_status != "PENDING":
+        raise HTTPException(status_code=409, detail="This user is no longer awaiting approval.")
+
+    user.approval_status = "APPROVED"
+    user.role = request.role
+    user.approved_by = current_user.email
+    user.approved_at = datetime.utcnow()
+    db.commit()
+    db.refresh(user)
+    return {
+        "status": "approved",
+        "user": {
+            "id": user.id,
+            "full_name": user.full_name,
+            "email": user.email,
+            "business_unit": user.business_unit,
+            "role": user.role,
+            "approval_status": user.approval_status,
+            "approved_by": user.approved_by,
+            "approved_at": user.approved_at,
+        },
+        "message": f"{user.email} can now sign in with the {user.role} role.",
+    }
+
+
 @router.get("/admin/llm-config")
 async def get_config(business_unit: str = Query(min_length=1, max_length=100)):
     selected_business_unit = normalize_business_unit(business_unit, allow_unknown=True)

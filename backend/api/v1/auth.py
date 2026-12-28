@@ -58,27 +58,6 @@ def normalize_business_unit(value: str, *, allow_unknown: bool = False) -> str:
         return normalized
     raise HTTPException(status_code=422, detail="Select a valid business unit.")
 
-SUPPORTED_BUSINESS_UNITS = (
-    "Enterprise Legal",
-    "Compliance & Risk",
-    "Procurement",
-    "Executive Office",
-    "Legal",
-    "Legal & Compliance",
-    "Corporate Strategy",
-    "Enterprise",
-)
-
-
-def normalize_business_unit(value: str, *, allow_unknown: bool = False) -> str:
-    normalized = (value or "").strip()
-    for business_unit in SUPPORTED_BUSINESS_UNITS:
-        if business_unit.casefold() == normalized.casefold():
-            return business_unit
-    if allow_unknown and normalized:
-        return normalized
-    raise HTTPException(status_code=422, detail="Select a valid business unit.")
-
 
 # --- Pydantic Schemas ---
 class UserRegister(BaseModel):

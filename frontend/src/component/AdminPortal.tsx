@@ -253,11 +253,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       window.removeEventListener('audit_updated', handleAuditUpdate);
     };
   }, [fetchAdminDocuments, fetchPendingUsers, isOwner]);
-
-  useEffect(() => {
-    void fetchLlmConfig();
-  }, [fetchLlmConfig]);
-
   useEffect(() => {
     void fetchLlmConfig();
   }, [fetchLlmConfig]);
