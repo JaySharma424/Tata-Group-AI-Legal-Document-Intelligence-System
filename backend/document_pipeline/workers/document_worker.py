@@ -3,6 +3,7 @@ import re
 import json
 import base64
 import io
+import logging
 import tempfile
 import time
 import numpy as np
@@ -12,10 +13,12 @@ from langgraph.graph import END, StateGraph
 from sqlalchemy.orm import Session
 
 from backend.database import SessionLocal
-from backend.models import DocumentModel, ClauseModel, PipelineEventModel
+from backend.models import DocumentModel, DocumentPageModel, ClauseModel, PipelineEventModel
 from backend.services.rag_service import RAGKnowledgeService
 from backend.document_pipeline.normalization.normalization_service import ClauseNormalizationService
 from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService
+
+logger = logging.getLogger(__name__)
 
 class DocumentPipelineState(TypedDict, total=False):
     job_id: str
@@ -327,6 +330,22 @@ def _extract_text_operation(state: dict) -> dict:
     pages_data, overall_confidence = extract_text_and_confidence_all_pages(
         state["file_path"], state["filename"]
     )
+    db = state["db"]
+    db.query(DocumentPageModel).filter(
+        DocumentPageModel.job_id == state["job_id"]
+    ).delete(synchronize_session=False)
+    for page in pages_data:
+        db.add(DocumentPageModel(
+            job_id=state["job_id"],
+            page_number=int(page.get("page", 1)),
+            extracted_text=str(page.get("text", "")),
+            ocr_confidence=float(page.get("confidence", 0.0)),
+        ))
+    doc = db.query(DocumentModel).filter(DocumentModel.job_id == state["job_id"]).first()
+    if doc:
+        doc.ocr_confidence = overall_confidence
+        doc.pages = len(pages_data)
+    db.commit()
     return {
         "pages_data": pages_data,
         "overall_confidence": overall_confidence,
@@ -401,22 +420,42 @@ def _evaluate_clauses_operation(state: dict) -> dict:
     batch_size = 6
     for start in range(0, len(normalized), batch_size):
         batch = normalized[start:start + batch_size]
-        evaluated = state["reasoning_service"].evaluate_risk_and_reasoning(
-            batch,
-            business_unit=state["business_unit"],
-            user_role=state["user_role"],
-        )
-        if len(evaluated) != len(batch):
+        try:
+            evaluated = state["reasoning_service"].evaluate_risk_and_reasoning(
+                batch,
+                business_unit=state["business_unit"],
+                user_role=state["user_role"],
+            )
+        except Exception:
+            logger.warning(
+                "Batched legal reasoning failed; retrying sections individually (batch_start=%s).",
+                start + 1,
+                exc_info=True,
+            )
             evaluated = []
-            for clause in batch:
-                single_result = state["reasoning_service"].evaluate_risk_and_reasoning(
-                    [clause],
-                    business_unit=state["business_unit"],
-                    user_role=state["user_role"],
+        if len(evaluated) != len(batch):
+            if evaluated:
+                logger.warning(
+                    "Batched legal reasoning returned %s results for %s clauses; retrying individually.",
+                    len(evaluated),
+                    len(batch),
                 )
+            evaluated = []
+            for clause_index, clause in enumerate(batch, start=start + 1):
+                try:
+                    single_result = state["reasoning_service"].evaluate_risk_and_reasoning(
+                        [clause],
+                        business_unit=state["business_unit"],
+                        user_role=state["user_role"],
+                    )
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Clause analysis failed for section {clause_index} "
+                        f"({type(exc).__name__}). Check the active provider, model, key, and quota."
+                    ) from exc
                 if len(single_result) != 1:
                     raise RuntimeError(
-                        "The analysis provider did not return one result for every document section."
+                        f"The analysis provider returned no complete result for section {clause_index}."
                     )
                 evaluated.extend(single_result)
         final_clauses.extend(evaluated)
@@ -558,6 +597,18 @@ def process_document(
 
     except Exception as e:
         db.rollback()
+        latest_event = (
+            db.query(PipelineEventModel)
+            .filter(PipelineEventModel.job_id == effective_job_id)
+            .order_by(PipelineEventModel.id.desc())
+            .first()
+        )
+        failed_stage = latest_event.step if latest_event else "UNKNOWN"
+        user_message = (
+            "Clause analysis failed. Verify the active provider, model, API key, and quota, then retry."
+            if failed_stage == "REASONING_EVALUATION"
+            else "Document processing failed. Retry the upload or contact your administrator."
+        )
         try:
             publish_pipeline_event(
                 db,
@@ -565,12 +616,16 @@ def process_document(
                 5,
                 "FAILED",
                 100,
-                "Document processing failed.",
-                {"langgraph_run": "failed", "error_type": type(e).__name__},
+                user_message,
+                {
+                    "langgraph_run": "failed",
+                    "error_type": type(e).__name__,
+                    "failed_stage": failed_stage,
+                },
             )
         except Exception as event_error:
             print(f"Could not persist pipeline failure status ({type(event_error).__name__}).")
-        print(f"Document processing failed ({type(e).__name__}).")
+        print(f"Document processing failed during {failed_stage} ({type(e).__name__}).")
         raise
     finally:
         db.close()
