@@ -32,7 +32,6 @@ def require_owner_user(current_user: UserModel = Depends(get_current_user)) -> U
 
 router = APIRouter(dependencies=[Depends(require_admin_user)])
 
-
 class LLMConfigRequest(BaseModel):
     business_unit: str = Field(min_length=1, max_length=100)
     provider: Literal["nvidia", "gemini", "openai", "claude"]

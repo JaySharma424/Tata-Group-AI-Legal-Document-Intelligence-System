@@ -31,7 +31,6 @@ const decodeRouteSegment = (segment: string): string => {
     return segment;
   }
 };
-
 // Global Axios Interceptors (Reading from sessionStorage)
 axios.interceptors.request.use((config) => {
   const token = sessionStorage.getItem('access_token');

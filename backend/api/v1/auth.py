@@ -58,7 +58,6 @@ def normalize_business_unit(value: str, *, allow_unknown: bool = False) -> str:
         return normalized
     raise HTTPException(status_code=422, detail="Select a valid business unit.")
 
-
 # --- Pydantic Schemas ---
 class UserRegister(BaseModel):
     email: EmailStr
