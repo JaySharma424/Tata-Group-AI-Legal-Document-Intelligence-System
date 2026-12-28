@@ -145,6 +145,10 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
       alert('Please select a legal contract file first.');
       return;
     }
+    if (file.size > 15 * 1024 * 1024) {
+      alert('File size exceeds the 15 MB upload limit.');
+      return;
+    }
 
     const formData = new FormData();
     formData.append('file', file);
@@ -168,7 +172,6 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
       const token = sessionStorage.getItem('access_token');
       const response = await axios.post(`${API_BASE_URL}/documents/upload`, formData, {
         headers: { 
-          'Content-Type': 'multipart/form-data',
           ...(token ? { Authorization: `Bearer ${token}` } : {})
         }
       });
@@ -259,7 +262,19 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
 
     } catch (error) {
       console.error('Upload error:', error);
-      alert('Failed to upload document to processing pipeline.');
+      if (axios.isAxiosError(error)) {
+        const detail = error.response?.data?.detail;
+        const message = typeof detail === 'string'
+          ? detail
+          : error.response?.status === 413
+            ? 'File size exceeds the 15 MB upload limit.'
+            : error.response?.status === 401
+              ? 'Your session has expired. Sign in again to upload a document.'
+              : 'The document could not be uploaded. Check your connection and try again.';
+        alert(message);
+      } else {
+        alert(error instanceof Error ? error.message : 'The document could not be uploaded.');
+      }
       setLoading(false);
     }
   };
@@ -426,6 +441,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
                   </label>
                   <input 
                     type="file" 
+                    accept=".pdf,.docx,.txt,.csv,.png,.jpg,.jpeg"
                     onChange={(e) => setFile(e.target.files?.[0] || null)} 
                     className="w-full text-slate-300 bg-[#001021] p-2.5 rounded-xl border border-[#002B49] focus:border-[#00A3E0] transition-all file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[#002B49] file:text-[#00A3E0] hover:file:bg-[#003B73] cursor-pointer" 
                   />

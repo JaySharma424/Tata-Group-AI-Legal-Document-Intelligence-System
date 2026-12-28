@@ -1,12 +1,23 @@
+import asyncio
+import io
 import json
+import re
 from types import SimpleNamespace
 
+import docx
+import fitz
 import pytest
+from fastapi import HTTPException, UploadFile
 from qdrant_client.models import Distance, VectorParams
 
+from backend.api.v1 import documents as documents_api
 from backend.api.v1.monitoring import get_pipeline_observability
 from backend.document_pipeline.legal_graph import legal_pipeline_graph
 from backend.document_pipeline.workers import document_worker
+from backend.document_pipeline.workers.document_worker import (
+    extract_text_and_confidence_all_pages,
+    segment_page_clauses_granular,
+)
 from backend.services.rag_service import RAGKnowledgeService
 
 
@@ -133,6 +144,229 @@ def test_lexical_fallback_retrieves_policy_without_qdrant(monkeypatch):
 
     assert results
     assert results[0]["ref"] == "POLICY-LIAB-001"
+
+
+def test_hybrid_search_uses_keyword_match_and_reranks_candidates(monkeypatch):
+    service = object.__new__(RAGKnowledgeService)
+    service.has_api_key = False
+    service.client = None
+    service.qdrant_configured = False
+    service.qdrant = None
+    policies = [
+        {
+            "id": "policy-retention",
+            "reference_id": "POLICY-RETENTION",
+            "title": "Data retention and deletion",
+            "category": "Privacy",
+            "jurisdiction": "Global",
+            "risk_level": "HIGH",
+            "guidance": "Delete customer data after the retention period.",
+            "source_file": "privacy.txt",
+            "search_text": "Data retention period customer deletion.",
+            "guidelines": "Confirm deletion timelines.",
+        },
+        {
+            "id": "policy-security",
+            "reference_id": "POLICY-SECURITY",
+            "title": "Information security",
+            "category": "Security",
+            "jurisdiction": "Global",
+            "risk_level": "MEDIUM",
+            "guidance": "Apply access controls and encryption.",
+            "source_file": "security.txt",
+            "search_text": "Information security controls and encryption.",
+            "guidelines": "Review controls.",
+        },
+    ]
+    monkeypatch.setattr(service, "_load_knowledge_records", lambda: policies)
+    monkeypatch.setattr(service, "_get_embedding", lambda _query: [0.0] * 768)
+
+    results = service.hybrid_search("data retention period and deletion", top_k=2)
+
+    assert results[0]["ref"] == "POLICY-RETENTION"
+    assert results[0]["search_method"] == "keyword"
+    assert results[0]["keyword_score"] == 1.0
+    assert results[0]["rerank_score"] == results[0]["score"]
+
+
+def test_semantic_search_combines_keyword_and_vector_ranks(monkeypatch):
+    service = object.__new__(RAGKnowledgeService)
+    service.has_api_key = True
+    service.client = object()
+    service.qdrant_configured = True
+    service.collection_name = "test-policies"
+    policies = [
+        {
+            "id": "policy-retention",
+            "reference_id": "POLICY-RETENTION",
+            "title": "Data retention and deletion",
+            "category": "Privacy",
+            "jurisdiction": "Global",
+            "risk_level": "HIGH",
+            "guidance": "Delete customer data after the retention period.",
+            "source_file": "privacy.txt",
+            "search_text": "Data retention period customer deletion.",
+            "guidelines": "Confirm deletion timelines.",
+        },
+        {
+            "id": "policy-security",
+            "reference_id": "POLICY-SECURITY",
+            "title": "Information security",
+            "category": "Security",
+            "jurisdiction": "Global",
+            "risk_level": "MEDIUM",
+            "guidance": "Apply access controls and encryption.",
+            "source_file": "security.txt",
+            "search_text": "Information security controls and encryption.",
+            "guidelines": "Review controls.",
+        },
+    ]
+    service.qdrant = SimpleNamespace(search=lambda **_kwargs: [
+        SimpleNamespace(id="security-point", score=0.9, payload={
+            "ref": "POLICY-SECURITY",
+            "title": "Information security",
+            "category": "Security",
+        }),
+        SimpleNamespace(id="retention-point", score=0.7, payload={
+            "ref": "POLICY-RETENTION",
+            "title": "Data retention and deletion",
+            "category": "Privacy",
+        }),
+    ])
+    monkeypatch.setattr(service, "_load_knowledge_records", lambda: policies)
+    monkeypatch.setattr(service, "_get_embedding", lambda _query: [0.1] * 768)
+
+    results = service.semantic_search("data retention period and deletion", top_k=2)
+
+    assert results[0]["ref"] == "POLICY-RETENTION"
+    assert results[0]["search_method"] == "hybrid"
+    assert results[0]["semantic_score"] == 0.7
+    assert results[0]["keyword_score"] > 0
+
+
+def test_document_extraction_reads_every_pdf_page_and_docx_table(tmp_path):
+    pdf_path = tmp_path / "multi-page.pdf"
+    pdf = fitz.open()
+    for page_text in ("First page confidentiality clause.", "Second page termination clause."):
+        page = pdf.new_page()
+        page.insert_text((72, 72), page_text)
+    pdf.save(pdf_path)
+    pdf.close()
+
+    pdf_pages, _ = extract_text_and_confidence_all_pages(str(pdf_path), pdf_path.name)
+
+    assert len(pdf_pages) == 2
+    assert "confidentiality" in pdf_pages[0]["text"].lower()
+    assert "termination" in pdf_pages[1]["text"].lower()
+
+    docx_path = tmp_path / "terms.docx"
+    document = docx.Document()
+    document.add_paragraph("This agreement includes data protection terms.")
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "Retention"
+    table.cell(0, 1).text = "Delete after termination"
+    document.save(docx_path)
+
+    docx_pages, _ = extract_text_and_confidence_all_pages(str(docx_path), docx_path.name)
+
+    assert len(docx_pages) == 1
+    assert "Delete after termination" in docx_pages[0]["text"]
+
+
+def test_upload_accepts_supported_document_and_rejects_unsupported_type(monkeypatch):
+    class BackgroundTasks:
+        def __init__(self):
+            self.tasks = []
+
+        def add_task(self, function, *args):
+            self.tasks.append((function, args))
+
+    class Database:
+        def add(self, _document):
+            pass
+
+        def commit(self):
+            pass
+
+    user = SimpleNamespace(
+        email="reviewer@example.com",
+        role="Compliance Officer",
+        business_unit="Legal",
+    )
+    monkeypatch.setattr(documents_api, "get_llm_config", lambda _unit: {
+        "api_key": "test-key",
+        "provider": "gemini",
+        "llm_model": "gemini-test",
+    })
+    tasks = BackgroundTasks()
+    result = asyncio.run(documents_api.upload_document(
+        background_tasks=tasks,
+        file=UploadFile(filename="agreement.txt", file=io.BytesIO(b"Complete agreement text")),
+        business_unit="Legal",
+        document_category="Vendor Agreement",
+        confidentiality_level="Confidential",
+        review_priority="High",
+        current_user=user,
+        db=Database(),
+    ))
+
+    assert result["job_id"]
+    assert len(tasks.tasks) == 1
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(documents_api.upload_document(
+            background_tasks=BackgroundTasks(),
+            file=UploadFile(filename="agreement.exe", file=io.BytesIO(b"not a document")),
+            business_unit="Legal",
+            document_category="Vendor Agreement",
+            confidentiality_level="Confidential",
+            review_priority="High",
+            current_user=user,
+            db=Database(),
+        ))
+    assert error.value.status_code == 415
+
+
+def test_context_aware_chunking_preserves_sections_pages_and_long_text():
+    pages = [
+        {"page": 1, "text": "1. Confidentiality\n" + ("Protect all confidential information. " * 18)},
+        {"page": 2, "text": "2. Termination\n" + ("Return data and provide transition support. " * 18)},
+    ]
+
+    chunks = segment_page_clauses_granular(pages, chunk_size=300, chunk_overlap=60)
+
+    assert len(chunks) > 2
+    assert any(chunk["header"] == "1. Confidentiality" for chunk in chunks)
+    assert any(chunk["header"] == "2. Termination" for chunk in chunks)
+    assert any(chunk["page"] == 2 for chunk in chunks)
+    assert all(len(re.sub(r"\s+", "", chunk["text"])) > 20 for chunk in chunks)
+
+
+def test_document_evaluation_retries_sections_individually_if_batch_is_incomplete():
+    class ReasoningService:
+        def __init__(self):
+            self.batch_sizes = []
+
+        def evaluate_risk_and_reasoning(self, clauses, **_kwargs):
+            self.batch_sizes.append(len(clauses))
+            if len(clauses) > 1:
+                return [{"clause_type": "Confidentiality"}]
+            return [{"clause_type": clauses[0]["clause_type"]}]
+
+    reasoning = ReasoningService()
+    result = document_worker._evaluate_clauses_operation({
+        "enriched_candidates": [
+            {"clause_type": "Confidentiality", "extracted_text": "Protect confidential information."},
+            {"clause_type": "Termination", "extracted_text": "Provide transition support."},
+        ],
+        "normalization_service": document_worker.ClauseNormalizationService(),
+        "reasoning_service": reasoning,
+        "business_unit": "Legal",
+        "user_role": "Compliance Officer",
+    })
+
+    assert len(result["final_clauses"]) == 2
+    assert reasoning.batch_sizes == [2, 1, 1]
 
 
 def test_langgraph_pipeline_contains_observed_processing_stages():

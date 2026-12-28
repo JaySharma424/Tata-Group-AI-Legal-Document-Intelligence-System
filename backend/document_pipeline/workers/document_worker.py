@@ -2,6 +2,7 @@ import os
 import re
 import json
 import base64
+import io
 import tempfile
 import time
 import numpy as np
@@ -103,182 +104,174 @@ def extract_text_and_confidence_all_pages(file_path: str, filename: str) -> tupl
     pages_data = []
     ext = os.path.splitext(filename)[1].lower()
 
-    # Handle PDFs
     if ext == ".pdf":
-        try:
-            with fitz.open(file_path) as pdf_doc:
-                for page_idx in range(len(pdf_doc)):
-                    page_text = pdf_doc[page_idx].get_text().strip()
-                    is_scanned = False
-                    
-                    if len(page_text) < 20:
-                        is_scanned = True
-                        page_text = pdf_doc[page_idx].get_text("text").strip()
-                        if not page_text:
-                            page_text = "[SCANNED PAGE - TEXT UNREADABLE OR BLANK]"
-                            
-                    conf = calculate_deterministic_page_ocr_confidence(page_text, ext, is_scanned)
-                    pages_data.append({"page": page_idx + 1, "text": page_text, "confidence": conf})
-        except Exception as e:
-            print(f"[WARN] PyMuPDF error: {e}")
+        import pytesseract
+        from PIL import Image
 
-    # Handle Microsoft Word
-    elif ext in [".docx", ".doc"]:
-        try:
-            import docx
-            doc = docx.Document(file_path)
-            full_text = "\n".join([para.text for para in doc.paragraphs])
-            conf = calculate_deterministic_page_ocr_confidence(full_text, ext)
-            pages_data = [{"page": 1, "text": full_text, "confidence": conf}]
-        except Exception as e:
-            print(f"[WARN] python-docx error: {e}")
-            
-    # Handle Scanned Images
-    elif ext in [".png", ".jpg", ".jpeg"]:
-        try:
-            import pytesseract
-            from PIL import Image
-            img = Image.open(file_path)
-            page_text = pytesseract.image_to_string(img)
-            conf = calculate_deterministic_page_ocr_confidence(page_text, ext, is_scanned=True)
-            pages_data = [{"page": 1, "text": page_text, "confidence": conf}]
-        except Exception as e:
-            print(f"[WARN] Tesseract error: {e}")
+        with fitz.open(file_path) as pdf_doc:
+            for page_idx, page in enumerate(pdf_doc):
+                page_text = page.get_text("text").strip()
+                is_scanned = len(page_text) < 20
+                if is_scanned:
+                    pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                    image = Image.open(io.BytesIO(pixmap.tobytes("png")))
+                    page_text = pytesseract.image_to_string(image).strip()
+                if not page_text:
+                    raise RuntimeError(f"No readable text was extracted from page {page_idx + 1}.")
+                pages_data.append({
+                    "page": page_idx + 1,
+                    "text": page_text,
+                    "confidence": calculate_deterministic_page_ocr_confidence(
+                        page_text, ext, is_scanned
+                    ),
+                })
+    elif ext == ".docx":
+        import docx
 
-    # Fallback to plain text read if everything else failed
+        document = docx.Document(file_path)
+        blocks = [paragraph.text.strip() for paragraph in document.paragraphs if paragraph.text.strip()]
+        for table in document.tables:
+            blocks.extend(
+                " | ".join(cell.text.strip() for cell in row.cells)
+                for row in table.rows
+            )
+        content = "\n".join(blocks).strip()
+        if not content:
+            raise RuntimeError("No readable text was found in the DOCX document.")
+        pages_data = [{
+            "page": 1,
+            "text": content,
+            "confidence": calculate_deterministic_page_ocr_confidence(content, ext),
+        }]
+    elif ext in {".txt", ".csv"}:
+        with open(file_path, "r", encoding="utf-8-sig") as source:
+            content = source.read().strip()
+        if not content:
+            raise RuntimeError("The uploaded document contains no readable text.")
+        pages_data = [{
+            "page": 1,
+            "text": content,
+            "confidence": calculate_deterministic_page_ocr_confidence(content, ext),
+        }]
+    elif ext in {".png", ".jpg", ".jpeg"}:
+        import pytesseract
+        from PIL import Image
+
+        with Image.open(file_path) as image:
+            content = pytesseract.image_to_string(image).strip()
+        if not content:
+            raise RuntimeError("OCR did not find readable text in the uploaded image.")
+        pages_data = [{
+            "page": 1,
+            "text": content,
+            "confidence": calculate_deterministic_page_ocr_confidence(content, ext, is_scanned=True),
+        }]
+    else:
+        raise ValueError(f"Unsupported document type: {ext or 'unknown'}")
+
     if not pages_data:
-        try:
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
-            conf = calculate_deterministic_page_ocr_confidence(content, ext if ext == '.txt' else '.txt')
-            pages_data = [{"page": 1, "text": content, "confidence": conf}]
-        except Exception as e:
-            pages_data = [{"page": 1, "text": f"Extraction error: {e}", "confidence": 50.0}]
-
-    avg_confidence = round(float(np.mean([p["confidence"] for p in pages_data])), 2)
+        raise RuntimeError("The uploaded document contains no readable pages.")
+    avg_confidence = round(float(np.mean([page["confidence"] for page in pages_data])), 2)
     return pages_data, avg_confidence
 
-def extract_text_and_confidence_all_pages(file_path: str, filename: str) -> tuple[list, float]:
-    pages_data = []
-    ext = os.path.splitext(filename)[1].lower()
+def segment_page_clauses_granular(
+    pages_data: list,
+    chunk_size: int = 3200,
+    chunk_overlap: int = 400,
+) -> list:
+    if chunk_size < 1 or chunk_overlap < 0 or chunk_overlap >= chunk_size:
+        raise ValueError("chunk_size must be positive and chunk_overlap must be smaller than chunk_size.")
 
-    if ext == ".pdf":
-        try:
-            with fitz.open(file_path) as pdf_doc:
-                for page_idx in range(len(pdf_doc)):
-                    page_text = pdf_doc[page_idx].get_text().strip()
-                    is_scanned = False
-                    
-                    if len(page_text) < 20:
-                        is_scanned = True
-                        page_text = pdf_doc[page_idx].get_text("text").strip()
-                        if not page_text:
-                            page_text = "[SCANNED PAGE - TEXT UNREADABLE OR BLANK]"
-                            
-                    conf = calculate_deterministic_page_ocr_confidence(page_text, ext, is_scanned)
-                    pages_data.append({"page": page_idx + 1, "text": page_text, "confidence": conf})
-        except Exception as e:
-            print(f"[WARN] PyMuPDF error: {e}")
+    page_ranges = []
+    document_parts = []
+    offset = 0
+    for page in pages_data:
+        text = (page.get("text") or "").strip()
+        if not text:
+            continue
+        if document_parts:
+            document_parts.append("\n\n")
+            offset += 2
+        start = offset
+        document_parts.append(text)
+        offset += len(text)
+        page_ranges.append((start, offset, page.get("page", 1)))
 
-    # Fallback to plain text read if PDF extraction failed or if it's a txt file
-    if not pages_data:
-        try:
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                content = f.read()
-            conf = calculate_deterministic_page_ocr_confidence(content, ext if ext == '.txt' else '.txt', False)
-            pages_data = [{"page": 1, "text": content, "confidence": conf}]
-        except Exception as e:
-            pages_data = [{"page": 1, "text": f"Extraction error: {e}", "confidence": 50.0}]
+    document_text = "".join(document_parts)
+    if not document_text:
+        return []
 
-    avg_confidence = round(float(np.mean([p["confidence"] for p in pages_data])), 2)
-    return pages_data, avg_confidence
+    heading_pattern = re.compile(
+        r"(?im)^[ \t]*(?P<header>(?:"
+        r"\d{1,3}(?:\.\d{1,3}){0,4}[.)]?[ \t]+[^\n]{1,100}"
+        r"|(?:ARTICLE|SECTION|SCHEDULE|ANNEX(?:URE)?|EXHIBIT|APPENDIX)"
+        r"[ \t]+[A-Z0-9IVX.-]+(?:[ \t:.-]+[^\n]{0,100})?"
+        r"|WHEREAS\b[^\n]*"
+        r"))[ \t]*$"
+    )
+    headings = list(heading_pattern.finditer(document_text))
+    section_bounds = []
+    if headings:
+        if headings[0].start() > 0 and document_text[:headings[0].start()].strip():
+            section_bounds.append((0, headings[0].start(), "Document introduction"))
+        for index, heading in enumerate(headings):
+            end = headings[index + 1].start() if index + 1 < len(headings) else len(document_text)
+            section_bounds.append((heading.start(), end, heading.group("header").strip()))
+    else:
+        section_bounds.append((0, len(document_text), "Document"))
 
-def segment_page_clauses_granular(pages_data: list) -> list:
-    all_chunks = []
-    sub_clause_pattern = re.compile(r'(?m)^\s*(?P<header>\d{1,2}\.\d{1,2}(?:\.\d{1,2})?\s+[A-Z][a-zA-Z0-9"\'\s]{1,50})')
-    clause_pattern = re.compile(r'(?m)^\s*(?P<header>(?:\d{1,2}\.\s+[A-Z][A-Za-z\s,&]+)|(?:(?:SCHEDULE|ARTICLE|ANNEXURE)\s+[A-Z0-9]+)|WHEREAS)')
+    chunks = []
+    for section_start, section_end, header in section_bounds:
+        raw_section_text = document_text[section_start:section_end]
+        leading_whitespace = len(raw_section_text) - len(raw_section_text.lstrip())
+        section_start += leading_whitespace
+        section_text = raw_section_text.strip()
+        if len(section_text) < 20:
+            continue
+        local_chunks = []
+        cursor = 0
+        while cursor < len(section_text):
+            end = min(cursor + chunk_size, len(section_text))
+            if end < len(section_text):
+                minimum_break = cursor + max(1, chunk_size // 2)
+                separators = ["\n\n", "\n", "; ", ". ", " "]
+                candidates = [
+                    section_text.rfind(separator, minimum_break, end)
+                    for separator in separators
+                ]
+                boundary = max(candidates)
+                if boundary > cursor:
+                    end = boundary + (2 if section_text[boundary:boundary + 2] in {"\n\n", "; ", ". "} else 1)
+            chunk_text = section_text[cursor:end].strip()
+            leading_chunk_whitespace = len(section_text[cursor:end]) - len(section_text[cursor:end].lstrip())
+            if chunk_text:
+                local_chunks.append((cursor + leading_chunk_whitespace, chunk_text))
+            if end >= len(section_text):
+                break
+            next_cursor = max(cursor + 1, end - chunk_overlap)
+            cursor = next_cursor
 
-    for p in pages_data:
-        page_num = p["page"]
-        text = p["text"]
-        sub_matches = list(sub_clause_pattern.finditer(text))
-        if sub_matches:
-            for i in range(len(sub_matches)):
-                start = sub_matches[i].start()
-                end = sub_matches[i+1].start() if i + 1 < len(sub_matches) else len(text)
-                chunk_text = text[start:end].strip()
-                if len(chunk_text) > 20:
-                    header = chunk_text.split('\n')[0][:80].strip()
-                    all_chunks.append({"header": header, "text": chunk_text, "page": page_num})
-        else:
-            clause_matches = list(clause_pattern.finditer(text))
-            if clause_matches:
-                for i in range(len(clause_matches)):
-                    start = clause_matches[i].start()
-                    end = clause_matches[i+1].start() if i + 1 < len(clause_matches) else len(text)
-                    chunk_text = text[start:end].strip()
-                    if len(chunk_text) > 20:
-                        header = chunk_text.split('\n')[0][:80].strip()
-                        all_chunks.append({"header": header, "text": chunk_text, "page": page_num})
-            elif len(text.strip()) > 30:
-                header = text.strip().split('\n')[0][:80].strip()
-                all_chunks.append({"header": header or f"Page {page_num} Section", "text": text.strip(), "page": page_num})
-
-    return all_chunks
+        for local_start, section_chunk_text in local_chunks:
+            absolute_start = section_start + local_start
+            absolute_end = min(section_end, absolute_start + len(section_chunk_text))
+            page_numbers = [
+                page_number
+                for page_start, page_end, page_number in page_ranges
+                if page_start < absolute_end and page_end > absolute_start
+            ]
+            text = section_chunk_text
+            if header and header != "Document" and not text.startswith(header):
+                text = f"{header}\n{text}"
+            chunks.append({
+                "header": header[:120],
+                "text": text,
+                "page": page_numbers[0] if page_numbers else 1,
+                "page_end": page_numbers[-1] if page_numbers else 1,
+            })
+    return chunks
 
 def rephrase_clause_for_policy_retrieval(header: str, text: str) -> str:
-    h = header.lower()
-    t = text.lower()
-
-    if any(k in h or k in t for k in ["sla", "service level", "availability", "99.9", "uptime", "service credit", "rto", "rpo"]):
-        if any(k in h or k in t for k in ["business continuity", "disaster recovery", "rto", "rpo", "bcdr"]):
-            return "Category: OPERATIONS. Policy Title: Business Continuity and Disaster Recovery Plan. Reference ID: POL-BCDR-017. Guidance Rule: Operational continuity and recovery time objectives."
-        return "Category: PERFORMANCE & SERVICE. Policy Title: Warranties and Service Level Agreements SLAs. Reference ID: CLS-SLA-017. Guidance Rule: Operational availability 99.9% uptime, bug-free deliverables, financial remedies."
-    elif any(k in h or k in t for k in ["insurance", "cyber liability", "errors and omissions", "commercial general insurance"]):
-        return "Category: RISK & INSURANCE. Policy Title: Mandatory Insurance Coverage Limits. Reference ID: CLS-INS-016. Guidance Rule: Minimum thresholds of Professional Liability and Cyber Insurance."
-    elif any(k in h or k in t for k in ["subcontract", "subprocessor"]):
-        return "Category: VENDOR MANAGEMENT. Policy Title: Subcontracting Approval Mandate. Reference ID: CLS-SUB-012. Guidance Rule: Prohibit subcontracting without prior written consent and enforce full liability flow-down."
-    elif any(k in h or k in t for k in ["record retention", "billing records", "archival", "retain evidence"]):
-        return "Category: LEGAL OPERATIONS. Policy Title: Record Retention and Document Archival Policy. Reference ID: POL-RET-019. Guidance Rule: Preservation periods and secure destruction protocols for commercial records."
-    elif any(k in h or k in t for k in ["vulnerabilit", "security incident", "cert-in", "patching", "mfa", "access review"]):
-        if "cert-in" in t or "incident notification" in t or "24 hours" in t:
-            return "Category: CYBER REGULATION. Policy Title: CERT-In Cyber Security Incident Directives. Reference ID: REG-CERT-021. Guidance Rule: Mandate logging and immediate reporting of security incidents."
-        return "Category: CYBERSECURITY. Policy Title: Group Information Security Policy GISP. Reference ID: POL-SEC-002. Guidance Rule: Mandatory security baselines, encryption, and vulnerability remediation."
-    elif any(k in h or k in t for k in ["background ip", "deliverable", "work made for hire", "open-source", "patent", "copyright"]):
-        return "Category: INTELLECTUAL PROPERTY. Policy Title: Intellectual Property Ownership Work Made for Hire. Reference ID: CLS-IP-006. Guidance Rule: Deliverables and created code vest exclusively with Tata Group."
-    elif any(k in h or k in t for k in ["publicity", "press release", "brand", "trademark", "marketing reference", "spokesperson", "logo"]):
-        return "Category: BRAND & MARKETING. Policy Title: Brand Usage and Publicity Restrictions. Reference ID: CLS-BRD-022. Guidance Rule: Prohibit unauthorized public announcements and use of Tata trademarks."
-    elif any(k in h or k in t for k in ["anti-bribery", "corruption", "abac", "conflict of interest", "fcpa"]):
-        return "Category: ETHICS & COMPLIANCE. Policy Title: Anti-Bribery and Anti-Corruption Clause. Reference ID: CLS-ETH-013. Guidance Rule: Zero tolerance for bribery, illicit payments, and conflict disclosures."
-    elif any(k in h or k in t for k in ["non-solicit", "solicit", "personnel", "employment"]):
-        return "Category: HUMAN RESOURCES. Policy Title: Mutual Non-Solicitation of Employees. Reference ID: CLS-SOL-014. Guidance Rule: Restrict solicitation during contract term and for 1 year post-termination."
-    elif any(k in h or k in t for k in ["audit", "inspection", "independent assurance", "regulat"]):
-        return "Category: GOVERNANCE & AUDIT. Policy Title: Audit and Inspection Rights. Reference ID: CLS-AUD-015. Guidance Rule: Grant unconditional access to inspect financial records and facilities."
-    elif any(k in h or k in t for k in ["force majeure"]):
-        return "Category: RISK MANAGEMENT. Policy Title: Force Majeure Scope and Notification. Reference ID: CLS-FM-011. Guidance Rule: Define force majeure events and require written notice within 48 hours."
-    elif any(k in h or k in t for k in ["indemn", "hold harmless", "defense of claim"]):
-        return "Category: INDEMNIFICATION & LIABILITY. Policy Title: Comprehensive Indemnification for IP Infringement. Reference ID: CLS-IND-002. Guidance Rule: Vendor must fully indemnify against third-party claims; avoid uncapped client indemnity."
-    elif any(k in h or k in t for k in ["liability", "consequential damage", "lost profit", "super-cap", "aggregate liability"]):
-        return "Category: INDEMNIFICATION & LIABILITY. Policy Title: Limitation of Liability Cap Standard. Reference ID: CLS-LIAB-001. Guidance Rule: Vendor liability capped at 100% of ACV, mutual indirect damage exclusions."
-    elif any(k in h or k in t for k in ["payment", "fee", "invoice", "pricing", "disputed amount", "withhold payment"]):
-        return "Category: FINANCIAL & PAYMENT. Policy Title: Standard Commercial Payment Terms. Reference ID: CLS-PAY-007. Guidance Rule: Standard payment cycles Net 45 or Net 60 days, invoice dispute protocol."
-    elif any(k in h or k in t for k in ["terminat", "cure period", "material breach", "convenience", "transition assistance", "exit management"]):
-        if any(k in h or k in t for k in ["transition", "exit management", "data migration"]):
-            return "Category: TERMINATION & EXIT. Policy Title: Exit Management and Transition Assistance. Reference ID: CLS-EXIT-018. Guidance Rule: Obligate vendor to provide operational support and data return upon expiration."
-        return "Category: TERMINATION & EXIT. Policy Title: Termination for Convenience Clause. Reference ID: CLS-TERM-004. Guidance Rule: Unilateral right to terminate for convenience on 30 to 60 days advance written notice."
-    elif any(k in h or k in t for k in ["confidential", "proprietary information", "trade secret", "data protection", "customer data"]):
-        return "Category: CONFIDENTIALITY & PRIVACY. Policy Title: Mutual Confidentiality and NDA Terms. Reference ID: CLS-NDA-003. Guidance Rule: Mandatory survival period of 3 to 5 years post-termination, proprietary data encryption."
-    elif any(k in h or k in t for k in ["governing law", "jurisdiction", "arbitrat", "dispute resolution", "courts"]):
-        if any(k in h or k in t for k in ["arbitrat", "mcia", "siac"]):
-            return "Category: DISPUTE RESOLUTION. Policy Title: Dispute Resolution and Institutional Arbitration. Reference ID: CLS-DIS-009. Guidance Rule: Binding institutional arbitration under MCIA or SIAC rules in Mumbai."
-        return "Category: LEGAL & JURISDICTION. Policy Title: Governing Law and Exclusive Jurisdiction. Reference ID: CLS-LAW-008. Guidance Rule: Laws of India, exclusive jurisdiction designated in Mumbai courts."
-    elif any(k in h or k in t for k in ["order of precedence", "severability", "waiver", "assignment", "counterpart", "entire agreement", "headings"]):
-        if "assignment" in h or "assignment" in t:
-            return "Category: GENERAL PROVISIONS. Policy Title: Assignment and Transfer Restrictions. Reference ID: CLS-ASG-021. Guidance Rule: Prohibit transfer of rights without prior written consent."
-        return "Category: GENERAL PROVISIONS. Policy Title: Severability and Waiver Documentation. Reference ID: CLS-GEN-020. Guidance Rule: Invalidating one clause does not void entire agreement; formal written waivers required."
-
-    clean_header = re.sub(r'^\d+(\.\d+)*\s*', '', header).strip()
-    return f"Policy Title: {clean_header}. Category: General Provision. Reference ID: CLS-GEN-020. Guidance Rule: Standard corporate contracting policy guidelines for {clean_header}."
+    return f"{header.strip()}\n{text.strip()}"[:2000]
 
 def _run_observed_node(
     state: dict,
@@ -359,7 +352,7 @@ def _retrieve_policies_operation(state: dict) -> dict:
             clause_type = chunk["header"]
             policy_rule = (
                 "Unapproved contractual provision: No matching approved standard found in "
-                "Knowledge Base (similarity < 20%)."
+                "Knowledge Base (hybrid retrieval score < 20%)."
             )
             guidelines = "Clause represents an unmapped risk exposure. Requires explicit legal review and policy drafting."
             risk_level = "HIGH"
@@ -392,7 +385,11 @@ def _retrieve_policies_operation(state: dict) -> dict:
             "matched_policy_text": policy_rule,
             "handling_guidelines": guidelines,
             "taxonomy_risk": risk_level,
-            "page_reference": str(chunk.get("page", 1)),
+            "page_reference": (
+                str(chunk.get("page", 1))
+                if chunk.get("page") == chunk.get("page_end", chunk.get("page", 1))
+                else f"{chunk.get('page', 1)}-{chunk.get('page_end')}"
+            ),
             "confidence_score": round(final_score, 2),
         })
 
@@ -404,13 +401,25 @@ def _evaluate_clauses_operation(state: dict) -> dict:
     batch_size = 6
     for start in range(0, len(normalized), batch_size):
         batch = normalized[start:start + batch_size]
-        final_clauses.extend(
-            state["reasoning_service"].evaluate_risk_and_reasoning(
-                batch,
-                business_unit=state["business_unit"],
-                user_role=state["user_role"],
-            )
+        evaluated = state["reasoning_service"].evaluate_risk_and_reasoning(
+            batch,
+            business_unit=state["business_unit"],
+            user_role=state["user_role"],
         )
+        if len(evaluated) != len(batch):
+            evaluated = []
+            for clause in batch:
+                single_result = state["reasoning_service"].evaluate_risk_and_reasoning(
+                    [clause],
+                    business_unit=state["business_unit"],
+                    user_role=state["user_role"],
+                )
+                if len(single_result) != 1:
+                    raise RuntimeError(
+                        "The analysis provider did not return one result for every document section."
+                    )
+                evaluated.extend(single_result)
+        final_clauses.extend(evaluated)
     return {"final_clauses": final_clauses}
 
 def _persist_results_operation(state: dict) -> dict:
