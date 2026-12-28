@@ -7,7 +7,7 @@ from backend.services.llm_config import create_chat_model, get_llm_config
 def robust_json_harvester(raw_text: str) -> List[Dict[str, Any]]:
     if not raw_text:
         return []
-    text = re.sub(r"<think>.*?</think>", "", str(raw_text), flags=re.DOTALL)
+    text = str(raw_text)
     md_match = re.search(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
     if md_match:
         text = md_match.group(1)

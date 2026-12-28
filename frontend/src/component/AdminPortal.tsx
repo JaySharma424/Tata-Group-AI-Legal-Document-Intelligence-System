@@ -80,7 +80,7 @@ const PROVIDER_DEFAULTS = {
   claude: 'claude-3-5-sonnet-latest',
 };
 
-export type AdminPortalSection = 'multiuser_dirctory' | 'llm_key_setting' | 'user_approval';
+export type AdminPortalSection = 'multiuser_directory' | 'llm_key_setting' | 'user_approval';
 type AdminTab = 'documents' | 'llm_settings' | 'user_approvals';
 
 interface AdminPortalProps {
