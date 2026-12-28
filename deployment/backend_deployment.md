@@ -5,6 +5,14 @@ runs as a FastAPI background task, and progress events are stored in PostgreSQL.
 An API process restart can interrupt an in-flight job; use Cloud Tasks or another
 durable queue if restart-safe processing is required.
 
+Uploads accept PDF, DOCX, TXT, CSV, PNG, and JPEG files up to 15 MB. PDFs are
+read page-by-page, with OCR fallback for scanned pages; DOCX paragraphs and
+tables are extracted before section-aware overlapping chunks are analyzed.
+Retrieval combines Qdrant semantic candidates with BM25 keyword matches, then
+reranks the fused results. If a batched model response omits sections, the
+pipeline retries those sections individually rather than marking partial output
+as complete.
+
 ## Deploy to Google Cloud Run
 
 ### 1. Prepare the Google Cloud project

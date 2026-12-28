@@ -28,6 +28,7 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(REPORTS_DIR, exist_ok=True)
 
 MAX_FILE_SIZE = 15 * 1024 * 1024
+ALLOWED_UPLOAD_EXTENSIONS = {".pdf", ".docx", ".txt", ".csv", ".png", ".jpg", ".jpeg"}
 
 def sanitize_text(val: str) -> str:
     return val.replace('\x00', '') if isinstance(val, str) else val
@@ -215,6 +216,14 @@ async def upload_document(
     current_user: UserModel = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    filename = os.path.basename(file.filename or "").strip()
+    extension = os.path.splitext(filename)[1].lower()
+    if not filename or extension not in ALLOWED_UPLOAD_EXTENSIONS:
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported file type. Upload a PDF, DOCX, TXT, CSV, PNG, or JPEG document.",
+        )
+
     if business_unit.strip().casefold() != current_user.business_unit.strip().casefold():
         raise HTTPException(status_code=403, detail="Documents can only be uploaded to your business unit.")
 
@@ -230,11 +239,15 @@ async def upload_document(
     active_provider = active_config.get("provider", "")
 
     job_id = str(uuid.uuid4())
-    contents = await file.read()
-    if len(contents) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail="File size exceeds maximum 15MB limit.")
+    contents = bytearray()
+    while chunk := await file.read(1024 * 1024):
+        contents.extend(chunk)
+        if len(contents) > MAX_FILE_SIZE:
+            raise HTTPException(status_code=413, detail="File size exceeds maximum 15MB limit.")
+    if not contents:
+        raise HTTPException(status_code=400, detail="The uploaded document is empty.")
 
-    clean_filename = sanitize_text(file.filename)
+    clean_filename = sanitize_text(filename)
     encoded_file_data = base64.b64encode(contents).decode('utf-8')
 
     db_doc = DocumentModel(

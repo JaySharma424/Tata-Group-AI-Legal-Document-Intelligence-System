@@ -64,7 +64,7 @@ class LegalReasoningService:
                 "matched_reference_id": c.get("rag_reference_used", "MISSING-POLICY"),
                 "retrieved_policy_rule": c.get("matched_policy_text", "Standard enterprise terms."),
                 "baseline_taxonomy_risk": c.get("taxonomy_risk", "MEDIUM"),
-                "vector_similarity": float(c.get("confidence_score", 0.50))
+                "retrieval_score": float(c.get("confidence_score", 0.50))
             })
 
         prompt = f"""
@@ -77,7 +77,7 @@ CONTRACT CLAUSES & RETRIEVED POLICIES:
 INSTRUCTIONS:
 1. If 'matched_reference_id' is 'MISSING-POLICY':
    - Classify 'risk_level' as "HIGH".
-   - In 'risk_rationale': "Missing Policy: No approved corporate policy covers this clause (similarity < 20%). Represents an unmapped legal exposure."
+   - In 'risk_rationale': "Missing Policy: No approved corporate policy covers this clause (retrieval score < 20%). Represents an unmapped legal exposure."
    - In 'proposed_redline': Provide a compliant enterprise replacement clause.
 2. Otherwise, evaluate the clause against 'retrieved_policy_rule' taking into account 'baseline_taxonomy_risk':
    - "HIGH": Unlimited liability, uncapped customer indemnity, late payment interest > 18% annual, multi-year lock-in without convenience termination, foreign governing law/venue.
@@ -85,7 +85,7 @@ INSTRUCTIONS:
    - "LOW": Standard reciprocal terms, standard SLAs, insurance baselines, or mutual non-solicitation fully compliant with policy.
 3. In 'risk_rationale', write 2 sentences explaining why the clause passes or violates the policy, citing 'matched_reference_id'.
 4. CRITICAL: Maintain the exact 'matched_reference_id' in 'rag_reference_used'.
-5. Set 'confidence_score' to the exact numeric value from 'vector_similarity'.
+5. Set 'confidence_score' to the exact numeric value from 'retrieval_score'.
 6. In 'proposed_redline': If HIGH or MEDIUM, write a redline amending the clause into full compliance. If LOW, set to null.
 
 Return ONLY a valid JSON array of objects with these exact keys:
