@@ -48,6 +48,7 @@ def test_authorized_admin_role_can_access_admin_routes():
 
 def test_owner_can_approve_allowlisted_email_as_a_normal_user(monkeypatch):
     user = SimpleNamespace(
+        id=42,
         email="admin@tata.com",
         full_name="Approved User",
         role="Compliance Officer",
@@ -92,6 +93,7 @@ def test_owner_can_approve_allowlisted_email_as_a_normal_user(monkeypatch):
         db=Database(),
     ))
 
+    assert response["user"]["id"] == user.id
     assert response["user"]["role"] == "Compliance Officer"
     assert not check_is_admin(user)
 

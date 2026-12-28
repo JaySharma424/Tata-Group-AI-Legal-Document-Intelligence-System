@@ -228,6 +228,7 @@ async def login(
         "access_token": access_token,
         "token_type": "bearer",
         "user": {
+            "id": user.id,
             "email": user.email,
             "full_name": user.full_name,
             "role": user.role,
@@ -339,6 +340,7 @@ async def google_login(request: GoogleLoginRequest, db: Session = Depends(get_db
         "access_token": access_token,
         "token_type": "bearer",
         "user": {
+            "id": user.id,
             "email": user.email,
             "full_name": user.full_name,
             "role": user.role,
@@ -374,6 +376,7 @@ async def update_profile(
         "status": "success",
         "message": "Profile updated successfully in database",
         "user": {
+            "id": user.id,
             "email": user.email,
             "full_name": user.full_name,
             "role": user.role,

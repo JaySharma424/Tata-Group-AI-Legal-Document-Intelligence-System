@@ -165,6 +165,7 @@ def test_google_sign_in_requires_owner_approval(monkeypatch, email_domain):
     with patch("backend.api.v1.auth.id_token.verify_oauth2_token", return_value=claims):
         approved_login = client.post("/api/v1/auth/google", json={"credential": "test-google-token"})
     assert approved_login.status_code == 200
+    assert approved_login.json()["user"]["id"] == user_id
     assert approved_login.json()["user"]["email"] == email
     assert approved_login.json()["user"]["role"] == "Legal Analyst"
 
@@ -228,6 +229,7 @@ def test_password_user_can_sign_in_with_owner_granted_admin_access():
         "business_unit": "Legal",
     })
     assert login_after_approval.status_code == 200
+    assert login_after_approval.json()["user"]["id"] == user_id
     assert login_after_approval.json()["user"]["role"] == "Admin"
 
     original_user_dependency = app.dependency_overrides.pop(get_current_user, None)
