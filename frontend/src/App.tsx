@@ -8,7 +8,29 @@ import { LegalOpsDashboard } from './component/LegalOpsDashboard';
 import { LegalChatWidget } from './component/LegalChatWidget';
 import { API_BASE_URL } from './config/api';
 import { User, Settings, LogOut, X, CheckCircle2, Award, ShieldAlert, FileText, Key, LayoutDashboard } from 'lucide-react';
+import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
 import './AppTheme.css';
+
+type PageSection =
+  | 'overview'
+  | 'workspace'
+  | 'admin'
+  | 'llm_key_setting'
+  | 'user_approval'
+  | 'multiuser_dirctory';
+
+const OWNER_ADMIN_EMAIL = 'dhananjayraj8210@gmail.com';
+
+const getUserRouteId = (user: any): string =>
+  String(user?.id ?? user?.user_id ?? user?.email ?? user?.username ?? 'user').trim();
+
+const decodeRouteSegment = (segment: string): string => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
 
 // Global Axios Interceptors (Reading from sessionStorage)
 axios.interceptors.request.use((config) => {
@@ -29,17 +51,49 @@ axios.interceptors.response.use(
   }
 );
 
-function App() {
+function AuthenticatedApp() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [user, setUser] = useState<any>(null);
   const [clickedJobId, setClickedJobId] = useState<string | null>(null);
-  
-  const [activeView, setActiveView] = useState<'dashboard' | 'workspace' | 'admin'>('dashboard');
   
   // Profile / Settings Modal State
   const [showProfile, setShowProfile] = useState(false);
   const [editName, setEditName] = useState('');
   const [editPassword, setEditPassword] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
+
+  const userEmail = (user?.email || 'user@tata.com').toLowerCase();
+  const userName = user?.full_name || user?.name || user?.username || 'Enterprise User';
+  const userRole = user?.role || 'Compliance Officer';
+  const userBU = user?.businessUnit || user?.business_unit || 'Enterprise Legal';
+  const isAdminUser = ['Admin', 'General Counsel', 'Senior Reviewer'].includes(userRole);
+  const isOwner = userEmail === OWNER_ADMIN_EMAIL;
+  const userRouteId = getUserRouteId(user);
+  const userRouteBase = `/${encodeURIComponent(userRouteId)}`;
+  const routeSegments = location.pathname.split('/').filter(Boolean);
+  const routeUserId = decodeRouteSegment(routeSegments[0] || '');
+  const routeSection = routeSegments[1] || '';
+  const activeSection: PageSection =
+    routeSection === 'multiuser_directory'
+      ? 'multiuser_dirctory'
+      : ['overview', 'workspace', 'admin', 'llm_key_setting', 'user_approval', 'multiuser_dirctory'].includes(routeSection)
+        ? routeSection as PageSection
+        : 'overview';
+  const isAdminSection = ['admin', 'llm_key_setting', 'user_approval', 'multiuser_dirctory', 'multiuser_directory']
+    .includes(routeSection);
+  const validSections = [
+    'overview',
+    'workspace',
+    'admin',
+    'llm_key_setting',
+    'user_approval',
+    'multiuser_dirctory',
+    'multiuser_directory',
+  ];
+  const hasValidRoute = routeUserId === userRouteId
+    && routeSegments.length <= 2
+    && (routeSection === '' || validSections.includes(routeSection));
 
   useEffect(() => {
     const storedUser = sessionStorage.getItem('user');
@@ -49,11 +103,39 @@ function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!user) return;
+
+    if (
+      !hasValidRoute
+      || (isAdminSection && !isAdminUser)
+      || (routeSection === 'user_approval' && !isOwner)
+    ) {
+      navigate(`${userRouteBase}/overview`, { replace: true });
+    } else if (!routeSection) {
+      navigate(`${userRouteBase}/overview`, { replace: true });
+    }
+  }, [
+    hasValidRoute,
+    isAdminSection,
+    isAdminUser,
+    isOwner,
+    navigate,
+    routeSection,
+    user,
+    userRouteBase,
+  ]);
+
+  const navigateToSection = (section: PageSection) => {
+    navigate(`${userRouteBase}/${section}`);
+  };
+
   const handleLogout = () => {
     sessionStorage.removeItem('access_token');
     sessionStorage.removeItem('user');
     setUser(null);
     setClickedJobId(null);
+    navigate('/', { replace: true });
   };
 
   const handleLoginSuccess = (arg1: any, arg2?: any) => {
@@ -64,6 +146,7 @@ function App() {
     if (userData) {
       sessionStorage.setItem('user', JSON.stringify(userData));
       setUser(userData);
+      navigate(`/${encodeURIComponent(getUserRouteId(userData))}/overview`, { replace: true });
     }
     setClickedJobId(null);
   };
@@ -124,22 +207,13 @@ function App() {
     }
   };
 
-  if (!user) {
-    return <AuthGate onLoginSuccess={handleLoginSuccess} />;
-  }
-
-  const userEmail = (user?.email || 'user@tata.com').toLowerCase();
-  const userName = user?.full_name || user?.name || user?.username || 'Enterprise User';
-  const userRole = user?.role || 'Compliance Officer';
-  const userBU = user?.businessUnit || user?.business_unit || 'Enterprise Legal';
-
-  const isAdminUser = ['Admin', 'General Counsel', 'Senior Reviewer'].includes(userRole);
+  if (!user) return <AuthGate onLoginSuccess={handleLoginSuccess} />;
 
   return (
     <div className="legal-app flex h-screen w-full overflow-hidden bg-[#000D1A] text-slate-200 font-sans relative">
       <DocumentHistorySidebar onSelectDocument={(jobId) => {
         setClickedJobId(jobId);
-        setActiveView('workspace');
+        navigateToSection('workspace');
       }} />
 
       <main className="flex-1 overflow-y-auto custom-scrollbar flex flex-col relative">
@@ -161,10 +235,10 @@ function App() {
               <div className="flex flex-wrap bg-[#001021] border border-[#002B49] rounded-xl p-1 gap-1">
                 <button
                   type="button"
-                  onClick={() => setActiveView('dashboard')}
-                  aria-current={activeView === 'dashboard' ? 'page' : undefined}
+                  onClick={() => navigateToSection('overview')}
+                  aria-current={activeSection === 'overview' ? 'page' : undefined}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
-                    activeView === 'dashboard'
+                    activeSection === 'overview'
                       ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87]'
                       : 'text-slate-400 hover:text-white'
                   }`}
@@ -174,10 +248,10 @@ function App() {
 
                 <button 
                   type="button"
-                  onClick={() => setActiveView('workspace')}
-                  aria-current={activeView === 'workspace' ? 'page' : undefined}
+                  onClick={() => navigateToSection('workspace')}
+                  aria-current={activeSection === 'workspace' ? 'page' : undefined}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
-                    activeView === 'workspace'
+                    activeSection === 'workspace'
                       ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87]'
                       : 'text-slate-400 hover:text-white'
                   }`}
@@ -188,10 +262,10 @@ function App() {
                 {isAdminUser && (
                   <button
                     type="button"
-                    onClick={() => setActiveView('admin')}
-                    aria-current={activeView === 'admin' ? 'page' : undefined}
+                    onClick={() => navigateToSection('admin')}
+                    aria-current={isAdminSection ? 'page' : undefined}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 ${
-                      activeView === 'admin'
+                      isAdminSection
                         ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87]'
                         : 'text-slate-400 hover:text-white'
                     }`}
@@ -237,17 +311,34 @@ function App() {
 
         {/* View Switch */}
         <div className="flex-1">
-          {activeView === 'dashboard' ? (
+          {activeSection === 'overview' ? (
             <LegalOpsDashboard
               userName={userName}
-              onOpenWorkspace={() => setActiveView('workspace')}
+              onOpenWorkspace={() => navigateToSection('workspace')}
               onSelectDocument={(jobId) => {
                 setClickedJobId(jobId);
-                setActiveView('workspace');
+                navigateToSection('workspace');
               }}
             />
-          ) : activeView === 'admin' && isAdminUser ? (
-            <AdminPortal />
+          ) : isAdminSection && isAdminUser ? (
+            <AdminPortal
+              section={
+                activeSection === 'llm_key_setting'
+                  ? 'llm_key_setting'
+                  : activeSection === 'user_approval'
+                    ? 'user_approval'
+                    : 'multiuser_dirctory'
+              }
+              onSectionChange={(section) => {
+                navigateToSection(
+                  section === 'llm_key_setting'
+                    ? 'llm_key_setting'
+                    : section === 'user_approval'
+                      ? 'user_approval'
+                      : 'multiuser_dirctory'
+                );
+              }}
+            />
           ) : (
             <DocumentWorkspace selectedHistoryJobId={clickedJobId} />
           )}
@@ -324,6 +415,14 @@ function App() {
 
       <LegalChatWidget currentDocumentId={clickedJobId || undefined} />
     </div>
+  );
+}
+
+function App() {
+  return (
+    <BrowserRouter>
+      <AuthenticatedApp />
+    </BrowserRouter>
   );
 }
 

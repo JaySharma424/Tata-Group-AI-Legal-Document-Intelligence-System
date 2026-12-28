@@ -14,6 +14,23 @@ This repository contains the **Frontend Client** for the Tata AI Legal Intellige
 *   **📦 Blob PDF Handling:** Seamless frontend processing for downloading binary PDF blob data to generate certified Executive Audit Packages.
 *   **💬 Floating AI Assistant:** Integrated `LegalChatWidget` that maintains context of the currently active document for RAG-based Q&A.
 
+## Authenticated Page URLs
+
+After sign-in, each user's database ID is included in the URL so pages can be
+opened directly, bookmarked, and refreshed:
+
+| Page | URL |
+| --- | --- |
+| Overview | `/:userId/overview` |
+| Workspace | `/:userId/workspace` |
+| Admin | `/:userId/admin` |
+| Multi-user directory | `/:userId/multiuser_dirctory` |
+| LLM key settings | `/:userId/llm_key_setting` |
+| User approvals | `/:userId/user_approval` |
+
+Admin and approval pages continue to enforce the existing role and owner access
+checks. The frontend web server serves the SPA entry point for these deep links.
+
 ---
 
 ## 🛠️ Technology Stack

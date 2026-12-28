@@ -80,8 +80,35 @@ const PROVIDER_DEFAULTS = {
   claude: 'claude-3-5-sonnet-latest',
 };
 
-export const AdminPortal: React.FC = () => {
-  const [adminTab, setAdminTab] = useState<'documents' | 'llm_settings' | 'user_approvals'>('documents');
+export type AdminPortalSection = 'multiuser_dirctory' | 'llm_key_setting' | 'user_approval';
+type AdminTab = 'documents' | 'llm_settings' | 'user_approvals';
+
+interface AdminPortalProps {
+  section?: AdminPortalSection;
+  onSectionChange?: (section: AdminPortalSection) => void;
+}
+
+export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChange }) => {
+  const [localAdminTab, setLocalAdminTab] = useState<AdminTab>('documents');
+  const adminTab: AdminTab = section === 'llm_key_setting'
+    ? 'llm_settings'
+    : section === 'user_approval'
+      ? 'user_approvals'
+      : section === 'multiuser_dirctory'
+        ? 'documents'
+        : localAdminTab;
+  const selectAdminTab = (tab: AdminTab) => {
+    setLocalAdminTab(tab);
+    if (onSectionChange) {
+      onSectionChange(
+        tab === 'llm_settings'
+          ? 'llm_key_setting'
+          : tab === 'user_approvals'
+            ? 'user_approval'
+            : 'multiuser_dirctory'
+      );
+    }
+  };
   const [isOwner] = useState(() => {
     try {
       const currentUser = JSON.parse(sessionStorage.getItem('user') || '{}');
@@ -356,7 +383,7 @@ export const AdminPortal: React.FC = () => {
         {/* Tab Switcher */}
         <div className="flex bg-[#001021] border border-[#002B49] rounded-xl p-1 gap-1">
           <button 
-            onClick={() => setAdminTab('documents')}
+            onClick={() => selectAdminTab('documents')}
             className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2 ${
               adminTab === 'documents' 
                 ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87] shadow-md' 
@@ -367,7 +394,7 @@ export const AdminPortal: React.FC = () => {
           </button>
 
           <button 
-            onClick={() => setAdminTab('llm_settings')}
+            onClick={() => selectAdminTab('llm_settings')}
             className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2 ${
               adminTab === 'llm_settings' 
                 ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87] shadow-md' 
@@ -379,7 +406,7 @@ export const AdminPortal: React.FC = () => {
 
           {isOwner && (
             <button
-              onClick={() => setAdminTab('user_approvals')}
+              onClick={() => selectAdminTab('user_approvals')}
               className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2 ${
                 adminTab === 'user_approvals'
                   ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87] shadow-md'
