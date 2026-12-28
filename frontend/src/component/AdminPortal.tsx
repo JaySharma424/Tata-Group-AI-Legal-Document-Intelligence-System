@@ -215,21 +215,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       console.error('Failed to load LLM config:', err);
     }
   }, [selectedBusinessUnit, selectedProvider]);
-    try {
-      const token = sessionStorage.getItem('access_token');
-      const response = await axios.get(`${API_BASE_URL}/admin/llm-config`, {
-        params: { business_unit: selectedBusinessUnit },
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      const configs: ProviderStatus[] = response.data.providers || [];
-      setProviderConfigs(configs);
-      const current = configs.find((item) => item.provider === selectedProvider);
-      setSelectedLlm(current?.llm_model || PROVIDER_DEFAULTS[selectedProvider]);
-      setKeyConfigured(Boolean(current?.is_configured));
-    } catch (err) {
-      console.error('Failed to load LLM config:', err);
-    }
-  }, [selectedBusinessUnit, selectedProvider]);
 
   useEffect(() => {
     fetchAdminDocuments();
