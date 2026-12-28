@@ -153,6 +153,11 @@ Admin portal. Keys are encrypted before storage; saving a provider activates it
 for that business unit. Uploads are restricted to the signed-in user's business
 unit and require an active provider configuration there.
 
+Administrators configure one or more provider keys per business unit in the
+Admin portal. Keys are encrypted before storage; saving a provider activates it
+for that business unit. Uploads are restricted to the signed-in user's business
+unit and require an active provider configuration there.
+
 ### 2a. Seed and verify Qdrant
 
 The application reads the existing PostgreSQL policy rows and the checked-in

@@ -215,6 +215,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       console.error('Failed to load LLM config:', err);
     }
   }, [selectedBusinessUnit, selectedProvider]);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      const response = await axios.get(`${API_BASE_URL}/admin/llm-config`, {
+        params: { business_unit: selectedBusinessUnit },
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const configs: ProviderStatus[] = response.data.providers || [];
+      setProviderConfigs(configs);
+      const current = configs.find((item) => item.provider === selectedProvider);
+      setSelectedLlm(current?.llm_model || PROVIDER_DEFAULTS[selectedProvider]);
+      setKeyConfigured(Boolean(current?.is_configured));
+    } catch (err) {
+      console.error('Failed to load LLM config:', err);
+    }
+  }, [selectedBusinessUnit, selectedProvider]);
 
   useEffect(() => {
     fetchAdminDocuments();
@@ -238,6 +253,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       window.removeEventListener('audit_updated', handleAuditUpdate);
     };
   }, [fetchAdminDocuments, fetchPendingUsers, isOwner]);
+
+  useEffect(() => {
+    void fetchLlmConfig();
+  }, [fetchLlmConfig]);
 
   useEffect(() => {
     void fetchLlmConfig();
@@ -813,7 +832,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
               <span className="text-slate-300"> saved</span> means configured but inactive.
               The header above says “No key configured” when the selected provider has no saved key.
             </p>
-
             <div className="space-y-2">
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
                 <Sliders className="w-4 h-4 text-[#00A3E0]" /> Provider model

@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 from backend.api.v1.admin_auth import check_is_admin, is_owner_admin_email
 from backend.api.v1.auth import get_current_user, normalize_business_unit
 from backend.database import get_db
-
 from backend.models import UserModel
 from backend.services.llm_config import (
     create_chat_model,
@@ -31,6 +30,7 @@ def require_owner_user(current_user: UserModel = Depends(get_current_user)) -> U
 
 
 router = APIRouter(dependencies=[Depends(require_admin_user)])
+
 
 class LLMConfigRequest(BaseModel):
     business_unit: str = Field(min_length=1, max_length=100)
