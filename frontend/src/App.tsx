@@ -11,18 +11,23 @@ import { User, Settings, LogOut, X, CheckCircle2, Award, ShieldAlert, FileText, 
 import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
 import './AppTheme.css';
 
-type PageSection =
-  | 'overview'
-  | 'workspace'
-  | 'admin'
-  | 'llm_key_setting'
-  | 'user_approval'
-  | 'multiuser_dirctory';
+type PageSection = 'overview' | 'workspace' | 'admin';
+type WorkspaceTab = 'clauses' | 'ocr' | 'parsing' | 'ragas';
+type AdminPage = 'multiuser_directory' | 'llm_keysetting' | 'user_approval';
 
 const OWNER_ADMIN_EMAIL = 'dhananjayraj8210@gmail.com';
 
 const getUserRouteId = (user: any): string =>
   String(user?.id ?? user?.user_id ?? user?.email ?? user?.username ?? 'user').trim();
+
+const hashUserRouteId = async (user: any): Promise<string> => {
+  const identity = new TextEncoder().encode(getUserRouteId(user));
+  const digest = await crypto.subtle.digest('SHA-256', identity);
+  return Array.from(new Uint8Array(digest))
+    .map((value) => value.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 32);
+};
 
 const decodeRouteSegment = (segment: string): string => {
   try {
@@ -55,6 +60,8 @@ function AuthenticatedApp() {
   const navigate = useNavigate();
   const location = useLocation();
   const [user, setUser] = useState<any>(null);
+  const [routeIdentity, setRouteIdentity] = useState('');
+  const [hashedRouteId, setHashedRouteId] = useState('');
   const [clickedJobId, setClickedJobId] = useState<string | null>(null);
   
   // Profile / Settings Modal State
@@ -69,31 +76,62 @@ function AuthenticatedApp() {
   const userBU = user?.businessUnit || user?.business_unit || 'Enterprise Legal';
   const isAdminUser = ['Admin', 'General Counsel', 'Senior Reviewer'].includes(userRole);
   const isOwner = userEmail === OWNER_ADMIN_EMAIL;
-  const userRouteId = getUserRouteId(user);
-  const userRouteBase = `/${encodeURIComponent(userRouteId)}`;
+  const userIdentity = user ? getUserRouteId(user) : '';
+  const userRouteId = routeIdentity === userIdentity ? hashedRouteId : '';
+  const userRouteBase = userRouteId ? `/${userRouteId}` : '';
   const routeSegments = location.pathname.split('/').filter(Boolean);
   const routeUserId = decodeRouteSegment(routeSegments[0] || '');
-  const routeSection = routeSegments[1] || '';
-  const activeSection: PageSection =
-    routeSection === 'multiuser_directory'
-      ? 'multiuser_dirctory'
-      : ['overview', 'workspace', 'admin', 'llm_key_setting', 'user_approval', 'multiuser_dirctory'].includes(routeSection)
-        ? routeSection as PageSection
-        : 'overview';
-  const isAdminSection = ['admin', 'llm_key_setting', 'user_approval', 'multiuser_dirctory', 'multiuser_directory']
-    .includes(routeSection);
-  const validSections = [
-    'overview',
-    'workspace',
-    'admin',
-    'llm_key_setting',
-    'user_approval',
-    'multiuser_dirctory',
-    'multiuser_directory',
-  ];
+  const rawSection = routeSegments[1] || '';
+  const routeSection = ['llm_key_setting', 'user_approval', 'multiuser_dirctory', 'multiuser_directory']
+    .includes(rawSection)
+    ? 'admin'
+    : rawSection;
+  const nestedSection = routeSegments[2] || '';
+  const activeSection: PageSection = ['overview', 'workspace', 'admin'].includes(routeSection)
+    ? routeSection as PageSection
+    : 'overview';
+  const adminPage: AdminPage = rawSection === 'llm_key_setting'
+    ? 'llm_keysetting'
+    : rawSection === 'user_approval'
+      ? 'user_approval'
+      : rawSection === 'multiuser_dirctory' || rawSection === 'multiuser_directory'
+        ? 'multiuser_directory'
+        : nestedSection === 'llm_keysetting' || nestedSection === 'llm_key_setting'
+          ? 'llm_keysetting'
+          : nestedSection === 'user_approval'
+            ? 'user_approval'
+            : 'multiuser_directory';
+  const workspaceTab: WorkspaceTab = ['ragasmatrics', 'ragas_metrics'].includes(nestedSection)
+    ? 'ragas'
+    : ['page_by_page_parshing', 'page_by_page_parsing'].includes(nestedSection)
+      ? 'parsing'
+      : nestedSection === 'page_by_page_ocr'
+        ? 'ocr'
+        : 'clauses';
+  const isAdminSection = routeSection === 'admin';
+  const isLegacySection = ['llm_key_setting', 'user_approval', 'multiuser_dirctory', 'multiuser_directory']
+    .includes(rawSection);
+  const isValidWorkspacePath = routeSection === 'workspace'
+    && (routeSegments.length === 2 || (
+      routeSegments.length === 3
+      && ['ragasmatrics', 'ragas_metrics', 'page_by_page_parshing', 'page_by_page_parsing', 'page_by_page_ocr']
+        .includes(nestedSection)
+    ));
+  const isValidAdminPath = routeSection === 'admin'
+    && (routeSegments.length === 2 || (
+      routeSegments.length === 3
+      && ['llm_keysetting', 'llm_key_setting', 'user_approval', 'multiuser_directory', 'multiuser_dirctory']
+        .includes(nestedSection)
+    ));
   const hasValidRoute = routeUserId === userRouteId
-    && routeSegments.length <= 2
-    && (routeSection === '' || validSections.includes(routeSection));
+    && routeSegments.length <= 3
+    && (
+      (routeSection === 'overview' && routeSegments.length === 2)
+      || isValidWorkspacePath
+      || isValidAdminPath
+      || (routeSection === '' && routeSegments.length === 1)
+      || isLegacySection && routeSegments.length === 2
+    );
 
   useEffect(() => {
     const storedUser = sessionStorage.getItem('user');
@@ -104,29 +142,61 @@ function AuthenticatedApp() {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    let active = true;
+    setRouteIdentity('');
+    setHashedRouteId('');
+    if (!userIdentity) return () => { active = false; };
+
+    hashUserRouteId(user)
+      .then((routeId) => {
+        if (active) {
+          setRouteIdentity(userIdentity);
+          setHashedRouteId(routeId);
+        }
+      })
+      .catch((error) => {
+        console.error('Could not create the user route identifier:', error);
+      });
+
+    return () => { active = false; };
+  }, [user, userIdentity]);
+
+  useEffect(() => {
+    if (!user || !userRouteId) return;
 
     if (
       !hasValidRoute
       || (isAdminSection && !isAdminUser)
-      || (routeSection === 'user_approval' && !isOwner)
+      || (adminPage === 'user_approval' && !isOwner)
     ) {
       navigate(`${userRouteBase}/overview`, { replace: true });
-    } else if (!routeSection) {
-      navigate(`${userRouteBase}/overview`, { replace: true });
+    } else if (isLegacySection || !routeSection) {
+      const legacyTarget = rawSection === 'llm_key_setting'
+        ? `${userRouteBase}/admin/llm_keysetting`
+        : rawSection === 'user_approval'
+          ? `${userRouteBase}/admin/user_approval`
+          : rawSection === 'multiuser_dirctory' || rawSection === 'multiuser_directory'
+            ? `${userRouteBase}/admin/multiuser_directory`
+            : `${userRouteBase}/overview`;
+      navigate(legacyTarget, { replace: true });
     }
   }, [
+    adminPage,
     hasValidRoute,
     isAdminSection,
     isAdminUser,
+    isLegacySection,
     isOwner,
     navigate,
+    rawSection,
     routeSection,
     user,
+    userRouteId,
     userRouteBase,
   ]);
 
-  const navigateToSection = (section: PageSection) => {
+  const navigateToSection = (section: string) => {
+    if (!userRouteBase) return;
     navigate(`${userRouteBase}/${section}`);
   };
 
@@ -146,7 +216,7 @@ function AuthenticatedApp() {
     if (userData) {
       sessionStorage.setItem('user', JSON.stringify(userData));
       setUser(userData);
-      navigate(`/${encodeURIComponent(getUserRouteId(userData))}/overview`, { replace: true });
+      navigate('/', { replace: true });
     }
     setClickedJobId(null);
   };
@@ -323,24 +393,36 @@ function AuthenticatedApp() {
           ) : isAdminSection && isAdminUser ? (
             <AdminPortal
               section={
-                activeSection === 'llm_key_setting'
+                adminPage === 'llm_keysetting'
                   ? 'llm_key_setting'
-                  : activeSection === 'user_approval'
+                  : adminPage === 'user_approval'
                     ? 'user_approval'
                     : 'multiuser_dirctory'
               }
               onSectionChange={(section) => {
                 navigateToSection(
                   section === 'llm_key_setting'
-                    ? 'llm_key_setting'
+                    ? 'admin/llm_keysetting'
                     : section === 'user_approval'
-                      ? 'user_approval'
-                      : 'multiuser_dirctory'
+                      ? 'admin/user_approval'
+                      : 'admin/multiuser_directory'
                 );
               }}
             />
           ) : (
-            <DocumentWorkspace selectedHistoryJobId={clickedJobId} />
+            <DocumentWorkspace
+              selectedHistoryJobId={clickedJobId}
+              activeTab={workspaceTab}
+              onActiveTabChange={(tab) => navigateToSection(
+                tab === 'ragas'
+                  ? 'workspace/ragasmatrics'
+                  : tab === 'parsing'
+                    ? 'workspace/page_by_page_parshing'
+                    : tab === 'ocr'
+                      ? 'workspace/page_by_page_ocr'
+                      : 'workspace'
+              )}
+            />
           )}
         </div>
       </main>

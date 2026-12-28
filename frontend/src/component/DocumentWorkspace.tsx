@@ -11,6 +11,8 @@ import { API_BASE_URL } from '../config/api';
 interface DocumentWorkspaceProps {
   selectedHistoryJobId?: string | null;
   _onActiveJobChange?: (jobId: string) => void;
+  activeTab?: 'clauses' | 'ocr' | 'parsing' | 'ragas';
+  onActiveTabChange?: (tab: 'clauses' | 'ocr' | 'parsing' | 'ragas') => void;
 }
 
 const getSessionUser = () => {
@@ -36,8 +38,12 @@ const getSessionBusinessUnit = () => {
   }
 };
 
-export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHistoryJobId }) => {
-  const [activeTab, setActiveTab] = useState<'clauses' | 'ocr' | 'parsing' | 'ragas'>('clauses');
+export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
+  selectedHistoryJobId,
+  activeTab: routeTab = 'clauses',
+  onActiveTabChange,
+}) => {
+  const [activeTab, setActiveTab] = useState<'clauses' | 'ocr' | 'parsing' | 'ragas'>(routeTab);
 
   const [file, setFile] = useState<File | null>(null);
   const [businessUnit] = useState(getSessionBusinessUnit);
@@ -83,6 +89,15 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
     }
   }, [selectedHistoryJobId]);
 
+  useEffect(() => {
+    setActiveTab(routeTab);
+  }, [routeTab]);
+
+  const selectWorkspaceTab = (tab: 'clauses' | 'ocr' | 'parsing' | 'ragas') => {
+    setActiveTab(tab);
+    onActiveTabChange?.(tab);
+  };
+
   const checkLLMConfig = async () => {
     try {
       const token = sessionStorage.getItem('access_token');
@@ -111,6 +126,9 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
       
       setAnalysisResult({ 
         metrics: response.data?.document || {},
+        page_breakdown: Array.isArray(response.data?.document?.page_breakdown)
+          ? response.data.document.page_breakdown
+          : [],
         llm_model_used: response.data?.document?.llm_model_used,
         api_key_masked: response.data?.document?.api_key_masked,
         ragas_scores: {
@@ -209,7 +227,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
               loadDocumentFromHistory(jobId);
               window.dispatchEvent(new Event('audit_updated'));
               setLoading(false);
-              setActiveTab('clauses');
+              selectWorkspaceTab('clauses');
             } else if (data.step === "FAILED") {
               wsCompleted = true;
               ws.close();
@@ -244,7 +262,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
             await loadDocumentFromHistory(jobId);
             window.dispatchEvent(new Event('audit_updated'));
             setLoading(false);
-            setActiveTab('clauses');
+            selectWorkspaceTab('clauses');
           } else if (statusRes.data?.status === 'failed') {
             clearInterval(pollInterval);
             if (activeWsRef.current) activeWsRef.current.close();
@@ -362,21 +380,15 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
   };
 
   const totalPageCount = analysisResult?.metrics?.pages || (clauses.length > 0 ? Math.max(...clauses.map(c => parseInt(c?.page_reference || '1') || 1)) : 1);
-  const baseOcrScore = Math.round(analysisResult?.metrics?.ocr_confidence || 95.0);
-
-  const pageBreakdown = Array.from({ length: totalPageCount }, (_, i) => {
-    const pageNum = i + 1;
-    const pageClauses = clauses.filter(c => (c?.page_reference == pageNum.toString()) || pageNum === 1);
-    const pageOcrScore = Math.min(100, Math.max(80, baseOcrScore - (i * 2)));
-    return {
-      page: pageNum,
-      ocrConfidence: pageOcrScore,
-      isHighQuality: pageOcrScore >= 90,
-      clauseCount: pageClauses.length,
-      sampleHeading: pageClauses[0]?.clause_type || `SECTION ${pageNum}.0 GENERAL TERMS`,
-      sampleText: pageClauses[0]?.extracted_text || `Extracted text content from page ${pageNum} processed through PyMuPDF engine.`
-    };
-  });
+  const pageBreakdown = Array.isArray(analysisResult?.page_breakdown)
+    ? analysisResult.page_breakdown.map((page: any) => ({
+      ...page,
+      isHighQuality: Number(page.ocr_confidence) >= 90,
+      clauseCount: Array.isArray(page.sections) ? page.sections.length : 0,
+      sampleHeading: page.sections?.[0]?.clause_type || 'Parsed page text',
+      sampleText: page.extracted_text || '',
+    }))
+    : [];
 
   return (
     <div className="p-8 space-y-8 min-h-screen text-slate-200 font-sans max-w-7xl mx-auto bg-[#000D1A] relative">
@@ -594,7 +606,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
         <div className="flex flex-wrap items-center justify-between pb-4 border-b border-[#002B49] gap-4">
           <div className="flex bg-[#001021] border border-[#002B49] rounded-xl p-1 gap-1">
             <button
-              onClick={() => setActiveTab('clauses')}
+              onClick={() => selectWorkspaceTab('clauses')}
               className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2 ${
                 activeTab === 'clauses'
                   ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87] shadow-md'
@@ -605,7 +617,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
             </button>
 
             <button
-              onClick={() => setActiveTab('ragas')}
+              onClick={() => selectWorkspaceTab('ragas')}
               className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2 ${
                 activeTab === 'ragas'
                   ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87] shadow-md'
@@ -616,7 +628,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
             </button>
 
             <button
-              onClick={() => setActiveTab('ocr')}
+              onClick={() => selectWorkspaceTab('ocr')}
               className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2 ${
                 activeTab === 'ocr'
                   ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87] shadow-md'
@@ -627,7 +639,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
             </button>
 
             <button
-              onClick={() => setActiveTab('parsing')}
+              onClick={() => selectWorkspaceTab('parsing')}
               className={`px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all cursor-pointer flex items-center gap-2 ${
                 activeTab === 'parsing'
                   ? 'bg-[#002B49] text-[#00A3E0] border border-[#004B87] shadow-md'
@@ -699,7 +711,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
                 const badgeBg = isHigh ? 'bg-rose-500/10 text-rose-400 border-rose-500/30' : isMed ? 'bg-amber-500/10 text-amber-400 border-amber-500/30' : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30';
                 const icon = isHigh ? <AlertTriangle className="w-3.5 h-3.5" /> : isMed ? <ShieldAlert className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />;
 
-                const ragReference = clause?.rag_reference_used || clause?.policy_citation || `KB-POLICY-${(clause?.clause_type || 'INDEMNITY').toUpperCase().replace(/\s+/g, '_')}-00${idx + 1}`;
+                const ragReference = clause?.rag_reference_used || clause?.policy_citation || 'MISSING-POLICY';
 
                 return (
                   <div key={idx} className={`bg-[#001021] border border-[#002B49] ${borderLeft} border-l-4 rounded-xl p-5 shadow-md space-y-4`}>
@@ -807,20 +819,20 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
                     <span className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold uppercase border ${
                       p.isHighQuality ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
                     }`}>
-                      {p.isHighQuality ? 'HIGH CONFIDENCE' : 'REVIEW RECOMMENDED'} ({p.ocrConfidence}%)
+                      {p.isHighQuality ? 'HIGH CONFIDENCE' : 'REVIEW RECOMMENDED'} ({Number(p.ocr_confidence).toFixed(1)}%)
                     </span>
                   </div>
 
                   <div className="w-full bg-[#00182C] h-2.5 rounded-full overflow-hidden border border-[#002B49]">
                     <div 
                       className={`h-full transition-all ${p.isHighQuality ? 'bg-emerald-400' : 'bg-amber-400'}`} 
-                      style={{ width: `${p.ocrConfidence}%` }}
+                      style={{ width: `${p.ocr_confidence}%` }}
                     ></div>
                   </div>
 
                   <div className="flex justify-between text-[11px] text-slate-400 font-mono">
-                    <span>Text Status: Clean Extraction</span>
-                    <span>Unreadable Regions: 0</span>
+                    <span>{p.extracted_text ? 'Text extracted' : 'No page text stored'}</span>
+                    <span>{p.clauseCount} parsed sections</span>
                   </div>
                 </div>
               ))}
@@ -857,8 +869,24 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({ selectedHi
                       Heading: {p.sampleHeading}
                     </div>
                     <div className="bg-[#000814] p-3 rounded-lg border border-[#002B49] text-slate-400">
-                      "{p.sampleText}"
+                      "{p.sampleText || 'No page text was stored for this document.'}"
                     </div>
+                    {Array.isArray(p.sections) && p.sections.length > 0 && (
+                      <div className="space-y-2">
+                        {p.sections.map((section: any, index: number) => (
+                          <div key={`${section.page_reference}-${index}`} className="bg-[#00182C] p-3 rounded-lg border border-[#002B49]">
+                            <div className="flex justify-between gap-3 text-[#00A3E0] font-bold">
+                              <span>{section.clause_type}</span>
+                              <span>Page {section.page_reference}</span>
+                            </div>
+                            <p className="mt-2 text-slate-300 whitespace-pre-wrap">{section.extracted_text}</p>
+                            <p className="mt-2 text-[10px] text-slate-400 font-mono">
+                              Policy reference: {section.rag_reference_used || 'MISSING-POLICY'}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}

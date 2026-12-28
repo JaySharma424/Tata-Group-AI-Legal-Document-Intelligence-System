@@ -122,6 +122,21 @@ class PipelineEventModel(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
 
+class DocumentPageModel(Base):
+    __tablename__ = "document_pages"
+    __table_args__ = (
+        UniqueConstraint("job_id", "page_number", name="uq_document_pages_job_page"),
+        {"extend_existing": True},
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    job_id = Column(String, ForeignKey("documents.job_id", ondelete="CASCADE"), index=True, nullable=False)
+    page_number = Column(Integer, nullable=False)
+    extracted_text = Column(Text, nullable=False)
+    ocr_confidence = Column(Float, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
 class ClauseModel(Base):
     __tablename__ = "extracted_clauses"
     __table_args__ = {'extend_existing': True}

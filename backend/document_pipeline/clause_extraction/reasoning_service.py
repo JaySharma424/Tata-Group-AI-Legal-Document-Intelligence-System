@@ -1,6 +1,5 @@
 import json
 import re
-import ast
 from typing import Any, Dict, List
 from backend.services.llm_config import create_chat_model, get_llm_config
 
@@ -13,30 +12,19 @@ def robust_json_harvester(raw_text: str) -> List[Dict[str, Any]]:
     if md_match:
         text = md_match.group(1)
 
-    extracted = []
-    depth = 0
-    start_idx = -1
-    for i, char in enumerate(text):
-        if char == '{':
-            if depth == 0:
-                start_idx = i
-            depth += 1
-        elif char == '}':
-            depth -= 1
-            if depth == 0 and start_idx != -1:
-                obj_str = text[start_idx:i+1].replace('\n', ' ').replace('\r', ' ')
-                try:
-                    parsed = json.loads(obj_str)
-                    extracted.append(parsed)
-                except json.JSONDecodeError:
-                    try:
-                        clean_str = obj_str.replace('true', 'True').replace('false', 'False').replace('null', 'None')
-                        parsed = ast.literal_eval(clean_str)
-                        if isinstance(parsed, dict):
-                            extracted.append(parsed)
-                    except Exception:
-                        continue
-    return extracted
+    decoder = json.JSONDecoder()
+    for index, character in enumerate(text):
+        if character not in "[{":
+            continue
+        try:
+            parsed, _ = decoder.raw_decode(text, index)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, list):
+            return [item for item in parsed if isinstance(item, dict)]
+        if isinstance(parsed, dict):
+            return [parsed]
+    return []
 
 
 class LegalReasoningService:
@@ -107,6 +95,25 @@ Return ONLY a valid JSON array of objects with these exact keys:
             item for item in parsed
             if isinstance(item, dict) and "clause_type" in item and "extracted_text" in item
         ]
-        if not valid:
-            raise RuntimeError(f"The configured {provider} model returned no valid clause analysis.")
-        return valid
+        if len(valid) != len(normalized_clauses):
+            raise RuntimeError(
+                f"The configured {provider} model returned {len(valid)} clause analyses "
+                f"for {len(normalized_clauses)} input clauses."
+            )
+
+        results = []
+        for source, analysis in zip(normalized_clauses, valid):
+            reference = source.get("rag_reference_used") or "MISSING-POLICY"
+            rationale = str(analysis.get("risk_rationale") or "").strip()
+            if reference.casefold() not in rationale.casefold():
+                rationale = f"{rationale}\nPolicy citation: {reference}.".strip()
+            results.append({
+                **source,
+                **analysis,
+                "extracted_text": source["extracted_text"],
+                "confidence_score": float(source.get("confidence_score", 0.50)),
+                "rag_reference_used": reference,
+                "page_reference": str(source.get("page_reference", "1")),
+                "risk_rationale": rationale,
+            })
+        return results
