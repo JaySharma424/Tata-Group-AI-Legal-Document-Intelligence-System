@@ -123,7 +123,7 @@ function AuthenticatedApp() {
       && ['llm_keysetting', 'llm_key_setting', 'user_approval', 'multiuser_directory', 'multiuser_dirctory']
         .includes(nestedSection)
     ));
-  const hasValidRoute = routeUserId === userRouteId
+  const hasValidRoute = routeUserId === userIdentity
     && routeSegments.length <= 3
     && (
       (routeSection === 'overview' && routeSegments.length === 2)
