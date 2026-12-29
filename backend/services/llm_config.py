@@ -22,11 +22,23 @@ def encrypt_api_key(api_key: str) -> str:
     return _fernet().encrypt(api_key.encode("utf-8")).decode("ascii")
 
 
+def _fernet_for_secret(secret: str) -> Fernet:
+    derived_key = hashlib.sha256(b"tata-ai-llm-config:" + secret.encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(derived_key))
+
+
 def decrypt_api_key(encrypted_key: str) -> str:
-    try:
-        return _fernet().decrypt(encrypted_key.encode("ascii")).decode("utf-8")
-    except (InvalidToken, UnicodeDecodeError) as exc:
-        raise RuntimeError("The stored provider key cannot be decrypted.") from exc
+    candidates = [os.getenv("LLM_CONFIG_ENCRYPTION_KEY"), os.getenv("JWT_SECRET")]
+    last_error: Exception | None = None
+    for secret in candidates:
+        if not secret:
+            continue
+        try:
+            return _fernet_for_secret(secret).decrypt(encrypted_key.encode("ascii")).decode("utf-8")
+        except (InvalidToken, UnicodeDecodeError) as exc:
+            last_error = exc
+            continue
+    raise RuntimeError("The stored provider key cannot be decrypted.") from last_error
 
 
 def ensure_business_unit_llm_config_table():
