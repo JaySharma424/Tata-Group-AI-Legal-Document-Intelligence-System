@@ -3,6 +3,7 @@ import uuid
 import base64
 import asyncio
 import json
+import re
 from datetime import timedelta
 from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, UploadFile, File, Form, HTTPException, Depends, WebSocket, WebSocketDisconnect, status
@@ -11,7 +12,14 @@ from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from backend.database import SessionLocal, get_db
-from backend.models import DocumentModel, ClauseModel, AuditLogModel, PipelineEventModel, UserModel
+from backend.models import (
+    DocumentModel,
+    DocumentPageModel,
+    ClauseModel,
+    AuditLogModel,
+    PipelineEventModel,
+    UserModel,
+)
 from backend.api.v1.auth import ALGORITHM, SECRET_KEY, create_access_token, get_current_user
 from backend.api.v1.admin_auth import check_is_admin
 from backend.services.llm_config import get_llm_config
@@ -106,6 +114,10 @@ def _pipeline_status(db: Session, job_id: str) -> dict:
             "processing_progress": 0,
             "processing_message": "Waiting for processing to start.",
         }
+    try:
+        payload = json.loads(latest_event.payload or "{}")
+    except (TypeError, json.JSONDecodeError):
+        payload = {}
     processing_status = latest_event.step if latest_event.step in {"COMPLETED", "FAILED"} else "PROCESSING"
     return {
         "processing_status": processing_status,
@@ -113,6 +125,8 @@ def _pipeline_status(db: Session, job_id: str) -> dict:
         "processing_stage": latest_event.stage,
         "processing_progress": latest_event.progress,
         "processing_message": latest_event.message,
+        "error_type": payload.get("error_type"),
+        "failed_stage": payload.get("failed_stage"),
     }
 
 
@@ -310,6 +324,8 @@ async def get_document_status(
         "step": pipeline["processing_step"],
         "progress": pipeline["processing_progress"],
         "message": pipeline["processing_message"],
+        "error_type": pipeline.get("error_type"),
+        "failed_stage": pipeline.get("failed_stage"),
     }
 
 @router.get("/history")
@@ -367,6 +383,33 @@ async def get_document_details(
     doc = _get_accessible_document(db, document_id, current_user)
 
     clauses = db.query(ClauseModel).filter(ClauseModel.job_id == document_id).all()
+    pages = (
+        db.query(DocumentPageModel)
+        .filter(DocumentPageModel.job_id == document_id)
+        .order_by(DocumentPageModel.page_number.asc())
+        .all()
+    )
+    page_breakdown = []
+    for page in pages:
+        page_sections = []
+        for clause in clauses:
+            page_reference = str(clause.page_reference or "1")
+            page_match = re.fullmatch(r"\s*(\d+)(?:\s*-\s*(\d+))?\s*", page_reference)
+            start_page = int(page_match.group(1)) if page_match else 1
+            end_page = int(page_match.group(2) or start_page) if page_match else 1
+            if start_page <= page.page_number <= end_page:
+                page_sections.append({
+                    "clause_type": clause.clause_type,
+                    "extracted_text": clause.extracted_text,
+                    "page_reference": page_reference,
+                    "rag_reference_used": clause.rag_reference_used,
+                })
+        page_breakdown.append({
+            "page": page.page_number,
+            "ocr_confidence": page.ocr_confidence,
+            "extracted_text": page.extracted_text,
+            "sections": page_sections,
+        })
 
     return {
         "document": {
@@ -383,7 +426,7 @@ async def get_document_details(
             "ragas_answer_relevancy": doc.ragas_answer_relevancy,
             "ragas_context_precision": doc.ragas_context_precision,
             "ragas_context_recall": doc.ragas_context_recall,
-            "page_breakdown": []
+            "page_breakdown": page_breakdown,
         },
         "clauses": [
             {

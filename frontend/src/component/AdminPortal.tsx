@@ -80,7 +80,7 @@ const PROVIDER_DEFAULTS = {
   claude: 'claude-3-5-sonnet-latest',
 };
 
-export type AdminPortalSection = 'multiuser_dirctory' | 'llm_key_setting' | 'user_approval';
+export type AdminPortalSection = 'multiuser_directory' | 'llm_key_setting' | 'user_approval';
 type AdminTab = 'documents' | 'llm_settings' | 'user_approvals';
 
 interface AdminPortalProps {
@@ -238,7 +238,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       window.removeEventListener('audit_updated', handleAuditUpdate);
     };
   }, [fetchAdminDocuments, fetchPendingUsers, isOwner]);
-
   useEffect(() => {
     void fetchLlmConfig();
   }, [fetchLlmConfig]);
@@ -813,7 +812,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
               <span className="text-slate-300"> saved</span> means configured but inactive.
               The header above says “No key configured” when the selected provider has no saved key.
             </p>
-
             <div className="space-y-2">
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
                 <Sliders className="w-4 h-4 text-[#00A3E0]" /> Provider model

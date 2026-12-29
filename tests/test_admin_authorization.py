@@ -81,7 +81,7 @@ def test_owner_can_approve_allowlisted_email_as_a_normal_user(monkeypatch):
         auth.id_token,
         "verify_oauth2_token",
         lambda *_args, **_kwargs: {
-            "email": user.email,
+            "email": "legal.admin@tata.com",
             "email_verified": True,
             "name": "Approved User",
         },
