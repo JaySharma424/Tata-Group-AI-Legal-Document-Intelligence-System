@@ -126,6 +126,7 @@ def _pipeline_status(db: Session, job_id: str) -> dict:
         "processing_progress": latest_event.progress,
         "processing_message": latest_event.message,
         "error_type": payload.get("error_type"),
+        "error_message": payload.get("error_message"),
         "failed_stage": payload.get("failed_stage"),
     }
 
@@ -325,6 +326,7 @@ async def get_document_status(
         "progress": pipeline["processing_progress"],
         "message": pipeline["processing_message"],
         "error_type": pipeline.get("error_type"),
+        "error_message": pipeline.get("error_message"),
         "failed_stage": pipeline.get("failed_stage"),
     }
 
