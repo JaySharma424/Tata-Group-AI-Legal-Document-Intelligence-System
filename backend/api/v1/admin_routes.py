@@ -217,27 +217,26 @@ async def test_llm_connection(req: LLMConfigRequest):
     key = req.api_key.strip() if req.api_key and req.api_key.strip() else ""
     model = req.llm_model.strip()
     if not key:
-        try:
-            config = get_business_unit_provider_config(
-                normalize_business_unit(req.business_unit, allow_unknown=True),
-                req.provider,
-            )
-        except RuntimeError as exc:
-            raise HTTPException(
-                status_code=503,
-                detail="Stored provider configuration could not be decrypted.",
-            ) from exc
-        key = config.get("api_key", "")
-        model = model or config.get("llm_model", "")
-        if not key:
-            # When there is no saved key for this provider, allow testing the
-            # Cloud Run default if it is the effective provider for this unit.
-            effective = get_llm_config(
-                normalize_business_unit(req.business_unit, allow_unknown=True)
-            )
-            if effective.get("provider") == req.provider:
-                key = effective.get("api_key", "")
-                model = model or effective.get("llm_model", "")
+        business_unit = normalize_business_unit(req.business_unit, allow_unknown=True)
+        # Prefer the GCP environment default when it is the effective config;
+        # an inactive saved provider key must not shadow the selected default.
+        effective = get_llm_config(business_unit)
+        if (
+            effective.get("provider") == req.provider
+            and effective.get("is_environment_fallback")
+        ):
+            key = effective.get("api_key", "")
+            model = model or effective.get("llm_model", "")
+        else:
+            try:
+                config = get_business_unit_provider_config(business_unit, req.provider)
+            except RuntimeError as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Stored provider configuration could not be decrypted.",
+                ) from exc
+            key = config.get("api_key", "")
+            model = model or config.get("llm_model", "")
 
     if not key:
         raise HTTPException(status_code=400, detail="Enter or configure an API key before testing.")
