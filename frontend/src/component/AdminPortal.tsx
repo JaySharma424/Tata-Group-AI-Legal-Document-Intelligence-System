@@ -232,11 +232,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       const current = configs.find((item) => item.provider === provider);
       const isGcpDefault = provider === 'gemini' && response.data.config_source === 'gcp_default';
       setSelectedLlm(
-        current?.llm_model
-        || (isGcpDefault ? response.data.llm_model : '')
+        (isGcpDefault ? response.data.llm_model : '')
+        || current?.llm_model
         || PROVIDER_DEFAULTS[provider]
       );
-      setKeyConfigured(Boolean(current?.is_configured || (isGcpDefault && response.data.is_configured)));
+      setKeyConfigured(
+        isGcpDefault
+          ? Boolean(response.data.is_configured)
+          : Boolean(current?.is_configured)
+      );
     } catch (err) {
       console.error('Failed to load LLM config:', err);
     }
