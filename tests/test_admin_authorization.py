@@ -608,3 +608,67 @@ def test_admin_document_directory_includes_pipeline_and_review_status():
     assert result["total_documents"] == 1
     assert result["documents"][0]["processing_status"] == "FAILED"
     assert result["documents"][0]["status"] == "PENDING_REVIEW"
+
+
+def test_owner_email_always_has_admin_privileges_even_with_stale_role():
+    owner = SimpleNamespace(email=OWNER_ADMIN_EMAIL, role="Compliance Officer")
+    assert check_is_admin(owner)
+    assert admin_routes.require_admin_user(owner) is owner
+
+
+def test_owner_rejection_deletes_only_pending_registration():
+    pending_user = SimpleNamespace(
+        id=91,
+        email="reject.me@example.com",
+        approval_status="PENDING",
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+        def first(self):
+            return pending_user
+
+    class Database:
+        deleted = None
+        committed = False
+        def query(self, *_models):
+            return Query()
+        def delete(self, user):
+            self.deleted = user
+        def commit(self):
+            self.committed = True
+
+    db = Database()
+    result = asyncio.run(admin_routes.reject_pending_user(
+        91,
+        SimpleNamespace(email=OWNER_ADMIN_EMAIL, role="Admin"),
+        db,
+    ))
+    assert result["status"] == "rejected"
+    assert result["deleted_user"] == pending_user.email
+    assert db.deleted is pending_user
+    assert db.committed
+
+
+def test_owner_account_cannot_be_rejected():
+    owner = SimpleNamespace(id=1, email=OWNER_ADMIN_EMAIL, approval_status="PENDING")
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+        def first(self):
+            return owner
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(admin_routes.reject_pending_user(
+            1,
+            SimpleNamespace(email=OWNER_ADMIN_EMAIL, role="Admin"),
+            Database(),
+        ))
+    assert error.value.status_code == 403
+
