@@ -8,6 +8,39 @@ from backend.database import SessionLocal, engine
 from backend.models import BusinessUnitLLMConfigModel, SystemConfigModel
 
 SUPPORTED_LLM_PROVIDERS = {"nvidia", "gemini", "openai", "claude"}
+DEFAULT_GEMINI_REASONING_MODEL = "gemini-3.8-flash"
+DEPRECATED_GEMINI_REASONING_MODELS = {
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+}
+
+
+def resolve_gemini_model(model: str | None) -> str:
+    """Move retired or restricted Gemini model IDs to the supported default."""
+    requested = (model or "").strip()
+    configured_default = (os.getenv("GEMINI_LLM_MODEL") or DEFAULT_GEMINI_REASONING_MODEL).strip()
+    if configured_default.lower() in DEPRECATED_GEMINI_REASONING_MODELS:
+        configured_default = DEFAULT_GEMINI_REASONING_MODEL
+    if not requested or requested.lower() in DEPRECATED_GEMINI_REASONING_MODELS:
+        return configured_default
+    return requested
+
+
+def get_gcp_default_llm_config() -> dict:
+    """Return the Cloud Run Gemini default without exposing its key to API callers."""
+    api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    model = resolve_gemini_model(os.getenv("GEMINI_LLM_MODEL"))
+    return {
+        "provider": "gemini",
+        "llm_model": model,
+        "api_key": api_key,
+        "is_configured": bool(api_key),
+        "is_active": False,
+        "is_environment_fallback": True,
+    }
 
 
 def _fernet() -> Fernet:
@@ -58,7 +91,7 @@ def get_business_unit_llm_configs(business_unit: str) -> list[dict]:
         return [
             {
                 "provider": row.provider,
-                "llm_model": row.llm_model,
+                "llm_model": resolve_gemini_model(row.llm_model) if row.provider == "gemini" else row.llm_model,
                 "is_configured": bool(row.api_key_encrypted),
                 "is_active": bool(row.is_active),
             }
@@ -85,7 +118,7 @@ def get_business_unit_provider_config(business_unit: str, provider: str) -> dict
         return {
             "business_unit": row.business_unit,
             "provider": row.provider,
-            "llm_model": row.llm_model,
+            "llm_model": resolve_gemini_model(row.llm_model) if row.provider == "gemini" else row.llm_model,
             "api_key": decrypt_api_key(row.api_key_encrypted),
             "is_active": bool(row.is_active),
         }
@@ -123,12 +156,12 @@ def update_business_unit_llm_config(
             row = BusinessUnitLLMConfigModel(
                 business_unit=business_unit,
                 provider=normalized_provider,
-                llm_model=llm_model.strip(),
+                llm_model=(resolve_gemini_model(llm_model) if normalized_provider == "gemini" else llm_model.strip()),
                 api_key_encrypted=encrypt_api_key(clean_key),
             )
             db.add(row)
         else:
-            row.llm_model = llm_model.strip()
+            row.llm_model = resolve_gemini_model(llm_model) if normalized_provider == "gemini" else llm_model.strip()
             if clean_key:
                 row.api_key_encrypted = encrypt_api_key(clean_key)
 
@@ -144,9 +177,46 @@ def update_business_unit_llm_config(
         return {
             "business_unit": row.business_unit,
             "provider": row.provider,
-            "llm_model": row.llm_model,
+            "llm_model": resolve_gemini_model(row.llm_model) if normalized_provider == "gemini" else row.llm_model,
             "is_configured": bool(row.api_key_encrypted),
             "is_active": bool(row.is_active),
+        }
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def use_gcp_default_for_business_unit(business_unit: str) -> dict:
+    """Deactivate saved provider overrides so the Cloud Run Gemini key becomes active."""
+    if not business_unit.strip():
+        raise ValueError("Business unit is required.")
+    default_config = get_gcp_default_llm_config()
+    if not default_config["is_configured"]:
+        raise ValueError(
+            "The Cloud Run Gemini default is not configured. Add the GEMINI_API_KEY "
+            "Secret Manager secret and grant the backend runtime service account access."
+        )
+
+    ensure_business_unit_llm_config_table()
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(BusinessUnitLLMConfigModel)
+            .filter(BusinessUnitLLMConfigModel.business_unit == business_unit)
+            .all()
+        )
+        for row in rows:
+            row.is_active = False
+        db.commit()
+        return {
+            "business_unit": business_unit,
+            "provider": default_config["provider"],
+            "llm_model": default_config["llm_model"],
+            "is_configured": True,
+            "config_source": "gcp_default",
+            "disabled_overrides": len(rows),
         }
     except Exception:
         db.rollback()
@@ -201,31 +271,20 @@ def get_llm_config(business_unit: str | None = None):
                 .first()
             )
             if not config:
-                # Cloud Run deployments already provide GEMINI_API_KEY as the
-                # shared platform fallback. Use it only when this business unit
-                # has no explicit active provider; a saved business-unit config
-                # always takes precedence.
-                fallback_key = os.getenv("GEMINI_API_KEY", "").strip()
-                if fallback_key:
-                    return {
-                        "business_unit": business_unit,
-                        "provider": "gemini",
-                        "llm_model": os.getenv("GEMINI_LLM_MODEL", "gemini-2.5-flash").strip(),
-                        "api_key": fallback_key,
-                        "is_configured": True,
-                        "is_environment_fallback": True,
-                    }
+                default_config = get_gcp_default_llm_config()
                 return {
                     "business_unit": business_unit,
-                    "provider": "",
-                    "llm_model": "",
-                    "api_key": "",
-                    "is_configured": False,
+                    **default_config,
+                    "is_configured": bool(default_config["is_configured"]),
                 }
             return {
                 "business_unit": config.business_unit,
                 "provider": config.provider,
-                "llm_model": config.llm_model,
+                "llm_model": (
+                    resolve_gemini_model(config.llm_model)
+                    if config.provider == "gemini"
+                    else config.llm_model
+                ),
                 "api_key": decrypt_api_key(config.api_key_encrypted),
                 "is_configured": bool(config.api_key_encrypted),
             }

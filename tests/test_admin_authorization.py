@@ -19,6 +19,7 @@ from backend.api.v1.admin_auth import (
 from backend.api.v1.documents import _get_accessible_document
 from backend.api.v1 import review
 from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService
+from backend.document_pipeline.workers.document_worker import _persist_results_operation
 from backend.models import AuditLogModel, BusinessUnitLLMConfigModel, ClauseModel, DocumentModel, PipelineEventModel
 from backend.services import llm_config
 
@@ -404,6 +405,9 @@ def test_provider_keys_are_encrypted_before_storage(monkeypatch):
 
 
 def test_business_unit_config_does_not_fall_back_to_global_key(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
     class Query:
         def filter(self, *_conditions):
             return self
@@ -695,7 +699,160 @@ def test_business_unit_config_uses_cloud_run_gemini_fallback_when_unconfigured(m
     result = llm_config.get_llm_config("Enterprise Legal")
 
     assert result["provider"] == "gemini"
-    assert result["llm_model"] == "gemini-2.5-flash"
+    assert result["llm_model"] == "gemini-3.8-flash"
     assert result["api_key"] == "cloud-run-gemini-test-key"
     assert result["is_configured"] is True
     assert result["is_environment_fallback"] is True
+
+def test_gcp_default_can_be_activated_without_deleting_saved_provider_keys(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    BusinessUnitLLMConfigModel.__table__.create(bind=engine, checkfirst=True)
+    monkeypatch.setattr(llm_config, "engine", engine)
+    monkeypatch.setattr(llm_config, "SessionLocal", sessionmaker(bind=engine, autoflush=False))
+    monkeypatch.setenv("GEMINI_API_KEY", "cloud-run-test-key")
+    monkeypatch.setenv("LLM_CONFIG_ENCRYPTION_KEY", "gcp-default-test-secret")
+    monkeypatch.delenv("GEMINI_LLM_MODEL", raising=False)
+    try:
+        llm_config.update_business_unit_llm_config(
+            "Enterprise Legal", "nvidia", "nvidia-test-model", "saved-nvidia-key"
+        )
+        result = llm_config.use_gcp_default_for_business_unit("Enterprise Legal")
+        assert result["config_source"] == "gcp_default"
+        assert result["llm_model"] == "gemini-3.8-flash"
+        with llm_config.SessionLocal() as db:
+            saved = db.query(BusinessUnitLLMConfigModel).filter(
+                BusinessUnitLLMConfigModel.business_unit == "Enterprise Legal"
+            ).one()
+            assert saved.is_active is False
+            assert llm_config.decrypt_api_key(saved.api_key_encrypted) == "saved-nvidia-key"
+        effective = llm_config.get_llm_config("Enterprise Legal")
+        assert effective["provider"] == "gemini"
+        assert effective["api_key"] == "cloud-run-test-key"
+    finally:
+        engine.dispose()
+
+
+def test_saved_provider_override_wins_over_gcp_default(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    BusinessUnitLLMConfigModel.__table__.create(bind=engine, checkfirst=True)
+    monkeypatch.setattr(llm_config, "engine", engine)
+    monkeypatch.setattr(llm_config, "SessionLocal", sessionmaker(bind=engine, autoflush=False))
+    monkeypatch.setenv("GEMINI_API_KEY", "cloud-run-default-key")
+    monkeypatch.setenv("LLM_CONFIG_ENCRYPTION_KEY", "override-test-secret")
+    try:
+        llm_config.update_business_unit_llm_config(
+            "Enterprise Legal", "gemini", "gemini-3.6-flash", "new-admin-key"
+        )
+        effective = llm_config.get_llm_config("Enterprise Legal")
+        assert effective["provider"] == "gemini"
+        assert effective["llm_model"] == "gemini-3.8-flash"
+        assert effective["api_key"] == "new-admin-key"
+        assert effective.get("is_environment_fallback") is not True
+    finally:
+        engine.dispose()
+
+
+def test_risk_normalization_maps_model_variants_to_database_values():
+    from backend.document_pipeline.clause_extraction.reasoning_service import normalize_risk_level
+
+    assert normalize_risk_level("high risk") == "HIGH"
+    assert normalize_risk_level("Critical") == "HIGH"
+    assert normalize_risk_level("Moderate") == "MEDIUM"
+    assert normalize_risk_level("low risk") == "LOW"
+    assert normalize_risk_level("unknown", "HIGH") == "HIGH"
+
+
+def test_missing_policy_reference_is_always_flagged_high(monkeypatch):
+    class FakeResponse:
+        content = '[{"clause_type":"General","extracted_text":"test","risk_level":"LOW","risk_rationale":"No risk."}]'
+
+    class FakeModel:
+        def invoke(self, _prompt):
+            return FakeResponse()
+
+    monkeypatch.setattr(
+        "backend.document_pipeline.clause_extraction.reasoning_service.get_llm_config",
+        lambda _business_unit: {
+            "provider": "gemini",
+            "llm_model": "gemini-3.8-flash",
+            "api_key": "test-key",
+        },
+    )
+    monkeypatch.setattr(
+        "backend.document_pipeline.clause_extraction.reasoning_service.create_chat_model",
+        lambda *_args, **_kwargs: FakeModel(),
+    )
+
+    result = LegalReasoningService().evaluate_risk_and_reasoning(
+        [{
+            "clause_type": "General",
+            "extracted_text": "test",
+            "rag_reference_used": "MISSING-POLICY",
+            "taxonomy_risk": "HIGH",
+            "confidence_score": 0.1,
+        }],
+        business_unit="Enterprise Legal",
+    )
+    assert result[0]["risk_level"] == "HIGH"
+
+def test_persisted_high_and_missing_policy_clauses_set_manual_review_flag():
+    document = SimpleNamespace(
+        job_id="flagged-job",
+        ocr_confidence=0,
+        pages=1,
+        entities_detected=0,
+        requires_manual_review=False,
+        review_priority="Normal",
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return document
+
+    class Database:
+        def __init__(self):
+            self.added = []
+        def query(self, *_models):
+            return Query()
+        def add(self, item):
+            self.added.append(item)
+        def commit(self):
+            pass
+
+    db = Database()
+    result = _persist_results_operation({
+        "db": db,
+        "job_id": "flagged-job",
+        "overall_confidence": 97.5,
+        "pages_count": 2,
+        "final_clauses": [
+            {
+                "clause_type": "Liability",
+                "extracted_text": "Unlimited liability",
+                "risk_level": "critical",
+                "rag_reference_used": "POLICY-1",
+            },
+            {
+                "clause_type": "Unmapped clause",
+                "extracted_text": "Unmapped contractual clause",
+                "risk_level": "low",
+                "rag_reference_used": "MISSING-POLICY",
+            },
+        ],
+    })
+
+    assert result["persisted_clause_count"] == 2
+    assert document.requires_manual_review is True
+    assert document.review_priority == "HIGH"
+    assert [clause.risk_level for clause in db.added] == ["HIGH", "HIGH"]

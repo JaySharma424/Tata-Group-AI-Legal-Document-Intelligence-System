@@ -16,7 +16,7 @@ from backend.database import SessionLocal
 from backend.models import DocumentModel, DocumentPageModel, ClauseModel, PipelineEventModel
 from backend.services.rag_service import RAGKnowledgeService
 from backend.document_pipeline.normalization.normalization_service import ClauseNormalizationService
-from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService
+from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService, normalize_risk_level
 
 logger = logging.getLogger(__name__)
 
@@ -463,15 +463,29 @@ def _evaluate_clauses_operation(state: dict) -> dict:
 
 def _persist_results_operation(state: dict) -> dict:
     db = state["db"]
-    final_clauses = state["final_clauses"]
+    final_clauses = []
+    for source_clause in state["final_clauses"]:
+        clause = dict(source_clause)
+        policy_reference = str(clause.get("rag_reference_used") or "").strip()
+        clause["risk_level"] = normalize_risk_level(
+            clause.get("risk_level"),
+            clause.get("taxonomy_risk", "MEDIUM"),
+        )
+        if policy_reference.casefold() == "missing-policy":
+            clause["risk_level"] = "HIGH"
+        final_clauses.append(clause)
+
     doc = db.query(DocumentModel).filter(DocumentModel.job_id == state["job_id"]).first()
+    requires_manual_review = any(
+        clause["risk_level"] == "HIGH" for clause in final_clauses
+    )
     if doc:
         doc.ocr_confidence = state["overall_confidence"]
         doc.pages = state["pages_count"]
         doc.entities_detected = len(final_clauses) * 4
-        doc.requires_manual_review = any(
-            clause.get("risk_level") == "HIGH" for clause in final_clauses
-        )
+        doc.requires_manual_review = requires_manual_review
+        if requires_manual_review:
+            doc.review_priority = "HIGH"
 
     for clause in final_clauses:
         db.add(ClauseModel(

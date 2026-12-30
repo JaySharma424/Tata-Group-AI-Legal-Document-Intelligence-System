@@ -132,6 +132,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
   const [selectedLlm, setSelectedLlm] = useState(PROVIDER_DEFAULTS.gemini);
   const [apiKey, setApiKey] = useState('');
   const [keyConfigured, setKeyConfigured] = useState(false);
+  const [activeConfigSource, setActiveConfigSource] = useState<'admin_override' | 'gcp_default' | 'unconfigured'>('unconfigured');
+  const [gcpDefaultConfigured, setGcpDefaultConfigured] = useState(false);
   const [configSaving, setConfigSaving] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; msg: string } | null>(null);
@@ -216,7 +218,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
     }
   };
 
-  const fetchLlmConfig = useCallback(async () => {
+  const fetchLlmConfig = useCallback(async (provider: ProviderStatus['provider'] = selectedProvider) => {
     try {
       const token = sessionStorage.getItem('access_token');
       const response = await axios.get(`${API_BASE_URL}/admin/llm-config`, {
@@ -225,9 +227,20 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       });
       const configs: ProviderStatus[] = response.data.providers || [];
       setProviderConfigs(configs);
-      const current = configs.find((item) => item.provider === selectedProvider);
-      setSelectedLlm(current?.llm_model || PROVIDER_DEFAULTS[selectedProvider]);
-      setKeyConfigured(Boolean(current?.is_configured));
+      setActiveConfigSource(response.data.config_source || 'unconfigured');
+      setGcpDefaultConfigured(Boolean(response.data.gcp_default_available));
+      const current = configs.find((item) => item.provider === provider);
+      const isGcpDefault = provider === 'gemini' && response.data.config_source === 'gcp_default';
+      setSelectedLlm(
+        (isGcpDefault ? response.data.llm_model : '')
+        || current?.llm_model
+        || PROVIDER_DEFAULTS[provider]
+      );
+      setKeyConfigured(
+        isGcpDefault
+          ? Boolean(response.data.is_configured)
+          : Boolean(current?.is_configured)
+      );
     } catch (err) {
       console.error('Failed to load LLM config:', err);
     }
@@ -255,6 +268,45 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       window.removeEventListener('audit_updated', handleAuditUpdate);
     };
   }, [fetchAdminDocuments, fetchPendingUsers, isOwner]);
+  const handleUseGcpDefault = async () => {
+    if (!window.confirm(
+      `Use the Cloud Run Gemini default for ${selectedBusinessUnit}? Saved provider keys will be kept but made inactive.`
+    )) return;
+
+    setConfigSaving(true);
+    setTestResult(null);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      const response = await axios.post(
+        `${API_BASE_URL}/admin/llm-config/use-gcp-default`,
+        {},
+        {
+          params: { business_unit: selectedBusinessUnit },
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      setSelectedProvider('gemini');
+      setSelectedLlm(response.data.llm_model || PROVIDER_DEFAULTS.gemini);
+      setApiKey('');
+      setKeyConfigured(true);
+      setActiveConfigSource('gcp_default');
+      setProviderConfigs((current) => current.map((item) => ({ ...item, is_active: false })));
+      setGcpDefaultConfigured(true);
+      setTestResult({
+        success: true,
+        msg: `Cloud Run Gemini default is active for ${selectedBusinessUnit} using ${response.data.llm_model}.`,
+      });
+    } catch (error: any) {
+      console.error('Failed to activate Cloud Run Gemini default:', error);
+      setTestResult({
+        success: false,
+        msg: error.response?.data?.detail || 'Could not activate the Cloud Run Gemini default.',
+      });
+    } finally {
+      setConfigSaving(false);
+    }
+  };
+
   useEffect(() => {
     void fetchLlmConfig();
   }, [fetchLlmConfig]);
@@ -276,6 +328,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       });
 
       alert('Success: System LLM Model and API Key updated securely!');
+      setActiveConfigSource('admin_override');
       setApiKey('');
       fetchLlmConfig();
     } catch (err: any) {
@@ -818,6 +871,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
             </div>
 
             <div className="flex flex-wrap gap-2">
+              {activeConfigSource === 'gcp_default' && (
+                <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-bold uppercase text-emerald-300">
+                  Google Gemini: GCP default active
+                </span>
+              )}
               {providerConfigs.map((config) => (
                 <span
                   key={config.provider}
@@ -832,9 +890,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
               ))}
             </div>
             <p className="text-[11px] text-slate-500">
-              <span className="text-emerald-300">Active</span> is used for this unit;
-              <span className="text-slate-300"> saved</span> means configured but inactive.
-              The header above says “No key configured” when the selected provider has no saved key.
+              {activeConfigSource === 'gcp_default'
+                ? 'Uploads for this business unit use the Cloud Run GEMINI_API_KEY with the GCP default Gemini model.'
+                : activeConfigSource === 'admin_override'
+                  ? 'The active saved provider override is used for uploads. Saving another provider switches the unit to that provider and its newest saved key/model.'
+                  : 'No provider override is active. The Cloud Run Gemini default is used when its Secret Manager key is available.'}
+              {' '}Saved providers remain inactive until explicitly saved as active.
             </p>
             <div className="space-y-2">
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
@@ -880,6 +941,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
 
             {/* Action Buttons */}
             <div className="flex gap-4 pt-2">
+              <button
+                type="button"
+                onClick={handleUseGcpDefault}
+                disabled={configSaving || !gcpDefaultConfigured}
+                title={gcpDefaultConfigured ? 'Deactivate saved overrides and use the Cloud Run Gemini key' : 'Cloud Run GEMINI_API_KEY is not available'}
+                className="flex-1 border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 font-bold py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider cursor-pointer disabled:opacity-40"
+              >
+                Use GCP Default
+              </button>
+
               <button 
                 type="button" 
                 onClick={handleTestConnection}
