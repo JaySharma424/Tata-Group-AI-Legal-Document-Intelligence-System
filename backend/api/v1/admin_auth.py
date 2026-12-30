@@ -42,16 +42,15 @@ def resolve_user_role(
 
 
 def check_is_admin(user) -> bool:
-    """Verify if a user has admin privileges via role or authorized email.
+    """Verify if a user has admin privileges.
+
+    Admin status is determined by the user's assigned role only. An email being
+    on the AUTHORIZED_ADMIN_EMAILS whitelist governs which roles a user may be
+    granted (see resolve_user_role) but does not by itself confer admin access;
+    a user explicitly assigned a non-admin role such as "Compliance Officer" is
+    not an admin even if their email is allowlisted.
 
     Checks:
     - User role is in ["Admin", "General Counsel", "Senior Reviewer"]
-    - User email is in the AUTHORIZED_ADMIN_EMAILS whitelist
-
-    Note: Substring matching (e.g., "admin" in email) has been removed to prevent
-    non-admin users with "admin" in their email from gaining elevated privileges.
     """
-    email_lower = user.email.lower() if user.email else ""
-    is_role_admin = user.role in ADMIN_ROLES
-    is_email_admin = is_authorized_admin_email(email_lower)
-    return is_role_admin or is_email_admin
+    return user.role in ADMIN_ROLES
