@@ -18,7 +18,12 @@ from backend.api.v1.admin_auth import (
 )
 from backend.api.v1.documents import _get_accessible_document
 from backend.api.v1 import review
-from backend.document_pipeline.clause_extraction.reasoning_service import (\n    LegalReasoningService,\n    LLMProviderInvocationError,\n    sanitize_provider_error,\n)\nfrom backend.document_pipeline.workers.document_worker import (
+from backend.document_pipeline.clause_extraction.reasoning_service import (
+    LegalReasoningService,
+    LLMProviderInvocationError,
+    sanitize_provider_error,
+)
+from backend.document_pipeline.workers.document_worker import (
     _evaluate_clauses_operation,
     _flag_failed_analysis_for_manual_review,
 )
