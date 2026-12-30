@@ -201,6 +201,20 @@ def get_llm_config(business_unit: str | None = None):
                 .first()
             )
             if not config:
+                # Cloud Run deployments already provide GEMINI_API_KEY as the
+                # shared platform fallback. Use it only when this business unit
+                # has no explicit active provider; a saved business-unit config
+                # always takes precedence.
+                fallback_key = os.getenv("GEMINI_API_KEY", "").strip()
+                if fallback_key:
+                    return {
+                        "business_unit": business_unit,
+                        "provider": "gemini",
+                        "llm_model": os.getenv("GEMINI_LLM_MODEL", "gemini-2.5-flash").strip(),
+                        "api_key": fallback_key,
+                        "is_configured": True,
+                        "is_environment_fallback": True,
+                    }
                 return {
                     "business_unit": business_unit,
                     "provider": "",

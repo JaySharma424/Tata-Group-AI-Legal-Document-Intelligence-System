@@ -672,3 +672,30 @@ def test_owner_account_cannot_be_rejected():
         ))
     assert error.value.status_code == 403
 
+def test_business_unit_config_uses_cloud_run_gemini_fallback_when_unconfigured(monkeypatch):
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return None
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(llm_config, "ensure_business_unit_llm_config_table", lambda: None)
+    monkeypatch.setattr(llm_config, "SessionLocal", Database)
+    monkeypatch.setenv("GEMINI_API_KEY", "cloud-run-gemini-test-key")
+    monkeypatch.delenv("GEMINI_LLM_MODEL", raising=False)
+
+    result = llm_config.get_llm_config("Enterprise Legal")
+
+    assert result["provider"] == "gemini"
+    assert result["llm_model"] == "gemini-2.5-flash"
+    assert result["api_key"] == "cloud-run-gemini-test-key"
+    assert result["is_configured"] is True
+    assert result["is_environment_fallback"] is True
