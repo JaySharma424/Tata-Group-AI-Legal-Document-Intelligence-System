@@ -16,7 +16,7 @@ from backend.database import SessionLocal
 from backend.models import DocumentModel, DocumentPageModel, ClauseModel, PipelineEventModel
 from backend.services.rag_service import RAGKnowledgeService
 from backend.document_pipeline.normalization.normalization_service import ClauseNormalizationService
-from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService, normalize_risk_level
+from backend.document_pipeline.clause_extraction.reasoning_service import (\n    LegalReasoningService,\n    LLMProviderInvocationError,\n    LLMStructuredOutputError,\n    normalize_risk_level,\n)
 
 logger = logging.getLogger(__name__)
 
@@ -426,20 +426,22 @@ def _evaluate_clauses_operation(state: dict) -> dict:
                 business_unit=state["business_unit"],
                 user_role=state["user_role"],
             )
-        except Exception:
+        except LLMProviderInvocationError:
+            # Authentication, quota, model-ID and network errors must fail fast.
+            # Retrying the same provider once per clause only multiplies the delay
+            # and quota consumption without changing the cause.
+            raise
+        except LLMStructuredOutputError as exc:
             logger.warning(
-                "Batched legal reasoning failed; retrying sections individually (batch_start=%s).",
+                "Batched reasoning returned invalid clause JSON; retrying clauses individually "
+                "(batch_start=%s, batch_size=%s, reason=%s).",
                 start + 1,
-                exc_info=True,
+                len(batch),
+                str(exc)[:240],
             )
             evaluated = []
+
         if len(evaluated) != len(batch):
-            if evaluated:
-                logger.warning(
-                    "Batched legal reasoning returned %s results for %s clauses; retrying individually.",
-                    len(evaluated),
-                    len(batch),
-                )
             evaluated = []
             for clause_index, clause in enumerate(batch, start=start + 1):
                 try:
@@ -448,14 +450,15 @@ def _evaluate_clauses_operation(state: dict) -> dict:
                         business_unit=state["business_unit"],
                         user_role=state["user_role"],
                     )
-                except Exception as exc:
+                except LLMProviderInvocationError:
+                    raise
+                except LLMStructuredOutputError as exc:
                     raise RuntimeError(
-                        f"Clause analysis failed for section {clause_index} "
-                        f"({type(exc).__name__}). Check the active provider, model, key, and quota."
+                        f"The provider returned invalid JSON for clause {clause_index}: {exc}"
                     ) from exc
                 if len(single_result) != 1:
                     raise RuntimeError(
-                        f"The analysis provider returned no complete result for section {clause_index}."
+                        f"The analysis provider returned no complete result for clause {clause_index}."
                     )
                 evaluated.extend(single_result)
         final_clauses.extend(evaluated)
@@ -618,11 +621,21 @@ def process_document(
             .first()
         )
         failed_stage = latest_event.step if latest_event else "UNKNOWN"
-        user_message = (
-            "Clause analysis failed. Verify the active provider, model, API key, and quota, then retry."
-            if failed_stage == "REASONING_EVALUATION"
-            else "Document processing failed. Retry the upload or contact your administrator."
-        )
+        if failed_stage == "REASONING_EVALUATION":
+            if isinstance(e, LLMProviderInvocationError):
+                user_message = f"Clause analysis failed: {str(e)[:420]}"
+            elif isinstance(e, RuntimeError) and "invalid JSON" in str(e).lower():
+                user_message = f"Clause analysis failed: {str(e)[:420]}"
+            else:
+                user_message = (
+                    f"Clause analysis failed ({type(e).__name__}). "
+                    "Open Admin > LLM & Key Settings and run Test Connection for the active provider."
+                )
+        else:
+            user_message = (
+                f"Document processing failed ({type(e).__name__}). "
+                "Check the audit history or contact your administrator."
+            )
         try:
             publish_pipeline_event(
                 db,
@@ -634,6 +647,11 @@ def process_document(
                 {
                     "langgraph_run": "failed",
                     "error_type": type(e).__name__,
+                    "error_message": (
+                        str(e)[:420]
+                        if isinstance(e, (LLMProviderInvocationError, LLMStructuredOutputError))
+                        else None
+                    ),
                     "failed_stage": failed_stage,
                 },
             )
