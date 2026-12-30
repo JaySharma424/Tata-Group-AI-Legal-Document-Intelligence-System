@@ -73,8 +73,8 @@ function AuthenticatedApp() {
   const userName = user?.full_name || user?.name || user?.username || 'Enterprise User';
   const userRole = user?.role || 'Compliance Officer';
   const userBU = user?.businessUnit || user?.business_unit || 'Enterprise Legal';
-  const isAdminUser = ['Admin', 'General Counsel', 'Senior Reviewer'].includes(userRole);
-  const isOwner = userEmail === OWNER_ADMIN_EMAIL;
+  const isOwner = userEmail.trim() === OWNER_ADMIN_EMAIL;
+  const isAdminUser = isOwner || ['Admin', 'General Counsel', 'Senior Reviewer'].includes(userRole);
   const userIdentity = user ? getUserRouteId(user) : '';
   const userRouteId = routeIdentity === userIdentity ? hashedRouteId : '';
   const userRouteBase = userRouteId ? `/${userRouteId}` : '';
