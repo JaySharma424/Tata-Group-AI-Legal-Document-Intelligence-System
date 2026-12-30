@@ -63,14 +63,12 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
         with:
           project_id: ${{ vars.GCP_PROJECT_ID }}
-      - name: Verify and grant access to the default Gemini key
+      - name: Verify default Gemini secret is available to the deployer
         run: |
-          gcloud secrets describe GEMINI_API_KEY --project "$PROJECT_ID" >/dev/null
-          gcloud secrets add-iam-policy-binding GEMINI_API_KEY \
-            --member="serviceAccount:$BACKEND_RUNTIME_SERVICE_ACCOUNT" \
-            --role="roles/secretmanager.secretAccessor" \
-            --project "$PROJECT_ID" \
-            --quiet
+          gcloud secrets describe GEMINI_API_KEY --project "$PROJECT_ID" >/dev/null || {
+            echo "Grant the GitHub deployer Secret Manager Viewer on GEMINI_API_KEY, and confirm the secret exists." >&2
+            exit 1
+          }
       - name: Resolve existing frontend origin
         run: |
           FRONTEND_ORIGIN="$(gcloud run services describe tata-ai-frontend --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)' 2>/dev/null || true)"

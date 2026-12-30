@@ -9,6 +9,7 @@ from backend.api.v1.admin_auth import check_is_admin, is_owner_admin_email
 from backend.api.v1.auth import get_current_user, normalize_business_unit
 from backend.database import get_db
 from backend.models import UserModel
+from backend.document_pipeline.clause_extraction.reasoning_service import sanitize_provider_error
 from backend.services.llm_config import (
     create_chat_model,
     get_business_unit_llm_configs,
@@ -246,8 +247,9 @@ async def test_llm_connection(req: LLMConfigRequest):
     try:
         _test_dynamic_llm_connection(req.provider, model, key)
     except Exception as exc:
+        safe_detail = sanitize_provider_error(exc, key)
         raise HTTPException(
             status_code=400,
-            detail=f"Connection failed for the selected {req.provider} model. Verify the key and model.",
+            detail=f"Connection failed for {req.provider} model '{model}': {safe_detail}",
         ) from exc
     return {"status": "success", "message": f"Successfully connected to {model}."}
