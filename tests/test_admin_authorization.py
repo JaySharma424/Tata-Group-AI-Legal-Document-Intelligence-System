@@ -19,6 +19,7 @@ from backend.api.v1.admin_auth import (
 from backend.api.v1.documents import _get_accessible_document
 from backend.api.v1 import review
 from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService
+from backend.document_pipeline.workers.document_worker import _persist_results_operation
 from backend.models import AuditLogModel, BusinessUnitLLMConfigModel, ClauseModel, DocumentModel, PipelineEventModel
 from backend.services import llm_config
 
@@ -801,3 +802,57 @@ def test_missing_policy_reference_is_always_flagged_high(monkeypatch):
         business_unit="Enterprise Legal",
     )
     assert result[0]["risk_level"] == "HIGH"
+
+def test_persisted_high_and_missing_policy_clauses_set_manual_review_flag():
+    document = SimpleNamespace(
+        job_id="flagged-job",
+        ocr_confidence=0,
+        pages=1,
+        entities_detected=0,
+        requires_manual_review=False,
+        review_priority="Normal",
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return document
+
+    class Database:
+        def __init__(self):
+            self.added = []
+        def query(self, *_models):
+            return Query()
+        def add(self, item):
+            self.added.append(item)
+        def commit(self):
+            pass
+
+    db = Database()
+    result = _persist_results_operation({
+        "db": db,
+        "job_id": "flagged-job",
+        "overall_confidence": 97.5,
+        "pages_count": 2,
+        "final_clauses": [
+            {
+                "clause_type": "Liability",
+                "extracted_text": "Unlimited liability",
+                "risk_level": "critical",
+                "rag_reference_used": "POLICY-1",
+            },
+            {
+                "clause_type": "Unmapped clause",
+                "extracted_text": "Unmapped contractual clause",
+                "risk_level": "low",
+                "rag_reference_used": "MISSING-POLICY",
+            },
+        ],
+    })
+
+    assert result["persisted_clause_count"] == 2
+    assert document.requires_manual_review is True
+    assert document.review_priority == "HIGH"
+    assert [clause.risk_level for clause in db.added] == ["HIGH", "HIGH"]
