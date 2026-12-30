@@ -18,7 +18,7 @@ from backend.api.v1.admin_auth import (
 )
 from backend.api.v1.documents import _get_accessible_document
 from backend.api.v1 import review
-from backend.document_pipeline.clause_extraction.reasoning_service import LegalReasoningService
+from backend.document_pipeline.clause_extraction.reasoning_service import (\n    LegalReasoningService,\n    LLMProviderInvocationError,\n    sanitize_provider_error,\n)\nfrom backend.document_pipeline.workers.document_worker import _evaluate_clauses_operation
 from backend.document_pipeline.workers.document_worker import _persist_results_operation
 from backend.models import AuditLogModel, BusinessUnitLLMConfigModel, ClauseModel, DocumentModel, PipelineEventModel
 from backend.services import llm_config
@@ -486,7 +486,7 @@ def test_reasoning_does_not_report_success_when_provider_fails(monkeypatch):
         lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("provider unavailable")),
     )
 
-    with pytest.raises(RuntimeError, match="LLM evaluation failed for openai"):
+    with pytest.raises(LLMProviderInvocationError, match="openai model.*provider unavailable"):
         LegalReasoningService().evaluate_risk_and_reasoning(
             [{"clause_type": "Liability", "extracted_text": "Sample clause"}],
             business_unit="Legal",
@@ -856,3 +856,44 @@ def test_persisted_high_and_missing_policy_clauses_set_manual_review_flag():
     assert document.requires_manual_review is True
     assert document.review_priority == "HIGH"
     assert [clause.risk_level for clause in db.added] == ["HIGH", "HIGH"]
+
+def test_provider_error_diagnostics_redact_api_key():
+    secret = "AIza-test-secret-value"
+    safe = sanitize_provider_error(
+        RuntimeError(f"401 invalid API key: {secret}; model not found"),
+        secret,
+    )
+    assert secret not in safe
+    assert "[REDACTED]" in safe
+    assert "401" in safe
+    assert "model not found" in safe
+
+
+def test_provider_invocation_failure_does_not_retry_each_clause():
+    class Normalizer:
+        def normalize_clauses(self, clauses):
+            return clauses
+
+    class Reasoner:
+        calls = 0
+        def evaluate_risk_and_reasoning(self, _clauses, **_kwargs):
+            self.calls += 1
+            raise LLMProviderInvocationError("gemini request failed: quota exceeded")
+
+    reasoner = Reasoner()
+    state = {
+        "normalization_service": Normalizer(),
+        "reasoning_service": reasoner,
+        "enriched_candidates": [
+            {"clause_type": "Liability", "extracted_text": "Unlimited liability"},
+            {"clause_type": "Termination", "extracted_text": "Convenience termination"},
+            {"clause_type": "Payment", "extracted_text": "Late payment interest"},
+        ],
+        "business_unit": "Enterprise Legal",
+        "user_role": "Admin",
+    }
+
+    with pytest.raises(LLMProviderInvocationError, match="quota exceeded"):
+        _evaluate_clauses_operation(state)
+
+    assert reasoner.calls == 1
