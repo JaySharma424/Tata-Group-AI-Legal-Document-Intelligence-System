@@ -71,6 +71,21 @@ If the service account already exists, skip its creation. If using Cloud SQL,
 also grant it the `Cloud SQL Client` role. If a database username or password
 contains URL-reserved characters, URL-encode them in `DATABASE_URL`.
 
+For GitHub Actions deployments, grant the deployer service account
+`tata-ai-deployer@$PROJECT_ID.iam.gserviceaccount.com` the **Secret Manager Viewer**
+role (`roles/secretmanager.viewer`) on the `GEMINI_API_KEY` secret so it can
+inspect secret metadata during deployment. The Cloud Run runtime service account
+above separately needs **Secret Manager Secret Accessor**
+(`roles/secretmanager.secretAccessor`) on the same secret to read its value at
+runtime. Do not grant the deployer account Secret Accessor merely to deploy.
+
+In Google Cloud Console, open **Secret Manager → GEMINI_API_KEY → Permissions** and add:
+- `tata-ai-deployer@$PROJECT_ID.iam.gserviceaccount.com` as **Secret Manager Viewer**.
+- `tata-ai-cloudrun@$PROJECT_ID.iam.gserviceaccount.com` as **Secret Manager Secret Accessor**.
+
+The deployment workflow only checks metadata access; it does not attempt to
+change Secret Manager IAM policies itself.
+
 ### Migrate the existing Render database
 
 Do not use the Render internal hostname from the current `DATABASE_URL`; it is
