@@ -13,6 +13,9 @@ from backend.services.llm_config import (
     create_chat_model,
     get_business_unit_llm_configs,
     get_business_unit_provider_config,
+    get_gcp_default_llm_config,
+    use_gcp_default_for_business_unit,
+    get_llm_config,
     update_business_unit_llm_config,
 )
 
@@ -142,12 +145,19 @@ async def get_config(business_unit: str = Query(min_length=1, max_length=100)):
     selected_business_unit = normalize_business_unit(business_unit, allow_unknown=True)
     providers = get_business_unit_llm_configs(selected_business_unit)
     active_provider = next((item for item in providers if item["is_active"]), None)
+    default_config = get_gcp_default_llm_config()
+    effective_config = active_provider or default_config
+    config_source = "admin_override" if active_provider else (
+        "gcp_default" if default_config["is_configured"] else "unconfigured"
+    )
     return {
         "status": "success",
         "business_unit": selected_business_unit,
-        "provider": active_provider["provider"] if active_provider else "",
-        "llm_model": active_provider["llm_model"] if active_provider else "",
-        "is_configured": bool(active_provider and active_provider["is_configured"]),
+        "provider": effective_config["provider"] if effective_config["is_configured"] else "",
+        "llm_model": effective_config["llm_model"] if effective_config["is_configured"] else "",
+        "is_configured": bool(effective_config["is_configured"]),
+        "config_source": config_source,
+        "gcp_default_available": bool(default_config["is_configured"]),
         "providers": providers,
     }
 
@@ -178,6 +188,24 @@ async def update_config(req: LLMConfigRequest):
     }
 
 
+@router.post("/admin/llm-config/use-gcp-default")
+async def activate_gcp_default(
+    business_unit: str = Query(min_length=1, max_length=100),
+):
+    selected_business_unit = normalize_business_unit(business_unit, allow_unknown=True)
+    try:
+        result = use_gcp_default_for_business_unit(selected_business_unit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Could not activate the Cloud Run Gemini default.") from exc
+    return {
+        "status": "success",
+        "message": "Cloud Run Gemini default activated. Saved provider keys were kept but set inactive.",
+        **result,
+    }
+
+
 def _test_dynamic_llm_connection(provider: str, model_name: str, api_key: str) -> None:
     create_chat_model(provider, model_name, api_key).invoke(
         "Connection test. Respond exactly with the word: OK"
@@ -201,6 +229,15 @@ async def test_llm_connection(req: LLMConfigRequest):
             ) from exc
         key = config.get("api_key", "")
         model = model or config.get("llm_model", "")
+        if not key:
+            # When there is no saved key for this provider, allow testing the
+            # Cloud Run default if it is the effective provider for this unit.
+            effective = get_llm_config(
+                normalize_business_unit(req.business_unit, allow_unknown=True)
+            )
+            if effective.get("provider") == req.provider:
+                key = effective.get("api_key", "")
+                model = model or effective.get("llm_model", "")
 
     if not key:
         raise HTTPException(status_code=400, detail="Enter or configure an API key before testing.")
