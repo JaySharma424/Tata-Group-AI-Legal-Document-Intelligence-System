@@ -558,6 +558,16 @@ _legal_pipeline.add_edge("evaluate_clauses", "persist_results")
 _legal_pipeline.add_edge("persist_results", END)
 legal_pipeline_graph = _legal_pipeline.compile()
 
+def _flag_failed_analysis_for_manual_review(db: Session, job_id: str) -> None:
+    """Route documents with failed automated legal reasoning to a human reviewer."""
+    doc = db.query(DocumentModel).filter(DocumentModel.job_id == job_id).first()
+    if not doc:
+        return
+    doc.requires_manual_review = True
+    doc.review_priority = "HIGH"
+    db.commit()
+
+
 def process_document(
     job_id: str,
     file_data_base64: str = "",
@@ -627,6 +637,16 @@ def process_document(
         )
         failed_stage = latest_event.step if latest_event else "UNKNOWN"
         if failed_stage == "REASONING_EVALUATION":
+            # A document whose automated legal reasoning failed must not remain
+            # unflagged; route it to human review without inventing a risk rating.
+            try:
+                _flag_failed_analysis_for_manual_review(db, effective_job_id)
+            except Exception as flag_error:
+                db.rollback()
+                print(
+                    "Could not flag failed analysis for manual review "
+                    f"({type(flag_error).__name__})."
+                )
             if isinstance(e, LLMProviderInvocationError):
                 user_message = f"Clause analysis failed: {str(e)[:420]}"
             elif isinstance(e, RuntimeError) and "invalid JSON" in str(e).lower():
