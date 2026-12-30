@@ -91,7 +91,7 @@ def get_business_unit_llm_configs(business_unit: str) -> list[dict]:
         return [
             {
                 "provider": row.provider,
-                "llm_model": resolve_gemini_model(row.llm_model) if normalized_provider == "gemini" else row.llm_model,
+                "llm_model": resolve_gemini_model(row.llm_model) if row.provider == "gemini" else row.llm_model,
                 "is_configured": bool(row.api_key_encrypted),
                 "is_active": bool(row.is_active),
             }
@@ -118,7 +118,7 @@ def get_business_unit_provider_config(business_unit: str, provider: str) -> dict
         return {
             "business_unit": row.business_unit,
             "provider": row.provider,
-            "llm_model": row.llm_model,
+            "llm_model": resolve_gemini_model(row.llm_model) if row.provider == "gemini" else row.llm_model,
             "api_key": decrypt_api_key(row.api_key_encrypted),
             "is_active": bool(row.is_active),
         }
@@ -156,7 +156,7 @@ def update_business_unit_llm_config(
             row = BusinessUnitLLMConfigModel(
                 business_unit=business_unit,
                 provider=normalized_provider,
-                llm_model=llm_model.strip(),
+                llm_model=(resolve_gemini_model(llm_model) if normalized_provider == "gemini" else llm_model.strip()),
                 api_key_encrypted=encrypt_api_key(clean_key),
             )
             db.add(row)
@@ -177,7 +177,7 @@ def update_business_unit_llm_config(
         return {
             "business_unit": row.business_unit,
             "provider": row.provider,
-            "llm_model": row.llm_model,
+            "llm_model": resolve_gemini_model(row.llm_model) if normalized_provider == "gemini" else row.llm_model,
             "is_configured": bool(row.api_key_encrypted),
             "is_active": bool(row.is_active),
         }
