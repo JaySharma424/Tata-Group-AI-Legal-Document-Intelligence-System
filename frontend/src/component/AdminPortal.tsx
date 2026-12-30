@@ -327,10 +327,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
         headers: { Authorization: `Bearer ${token}` }
       });
 
-      alert('Success: System LLM Model and API Key updated securely!');
+      // Refresh the active provider chips/model from the server before
+      // claiming that this provider is now active.
+      await fetchLlmConfig(selectedProvider);
       setActiveConfigSource('admin_override');
       setApiKey('');
-      fetchLlmConfig();
+      alert(`Saved and activated ${selectedProvider} / ${selectedLlm} for ${selectedBusinessUnit}.`);
     } catch (err: any) {
       console.error('Failed to save LLM config:', err);
       alert(err.response?.data?.detail || 'Failed to update LLM configuration.');
