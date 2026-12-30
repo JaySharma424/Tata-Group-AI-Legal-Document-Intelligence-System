@@ -396,7 +396,7 @@ function AuthenticatedApp() {
                   ? 'llm_key_setting'
                   : adminPage === 'user_approval'
                     ? 'user_approval'
-                    : 'multiuser_dirctory'
+                    : 'multiuser_directory'
               }
               onSectionChange={(section) => {
                 navigateToSection(

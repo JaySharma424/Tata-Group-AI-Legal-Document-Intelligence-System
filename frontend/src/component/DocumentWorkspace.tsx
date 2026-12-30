@@ -390,6 +390,12 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
     }))
     : [];
 
+  const baseOcrScore =
+    pageBreakdown.length > 0
+      ? pageBreakdown.reduce((sum: number, p: { ocr_confidence: number }) => sum + Number(p.ocr_confidence || 0), 0) /
+        pageBreakdown.length
+      : 0;
+
   return (
     <div className="p-8 space-y-8 min-h-screen text-slate-200 font-sans max-w-7xl mx-auto bg-[#000D1A] relative">
       
@@ -805,12 +811,12 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
                 <Eye className="w-4 h-4 text-[#00A3E0]" /> Multimodal Vision OCR Confidence Breakdown
               </span>
               <span className="text-emerald-400 font-mono font-bold">
-                Overall Average: {baseOcrScore}%
+                Overall Average: {baseOcrScore?.toFixed(1) ?? 'N/A'}%
               </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {pageBreakdown.map((p) => (
+              {pageBreakdown.map((p: { page: number; ocr_confidence: number; isHighQuality: boolean; extracted_text?: string; clauseCount: number; sampleHeading?: string; sampleText?: string; sections?: any[] }) => (
                 <div key={p.page} className="bg-[#001021] border border-[#002B49] rounded-xl p-5 shadow-md space-y-3">
                   <div className="flex justify-between items-center">
                     <span className="text-xs font-bold text-white flex items-center gap-2">
@@ -853,7 +859,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
             </div>
 
             <div className="space-y-4">
-              {pageBreakdown.map((p) => (
+              {pageBreakdown.map((p: { page: number; ocr_confidence: number; isHighQuality: boolean; extracted_text?: string; clauseCount: number; sampleHeading?: string; sampleText?: string; sections?: any[] }) => (
                 <div key={p.page} className="bg-[#001021] border border-[#002B49] rounded-xl p-5 shadow-md space-y-3">
                   <div className="flex justify-between items-center pb-2 border-b border-[#002B49]">
                     <span className="text-xs font-bold text-white flex items-center gap-2">
