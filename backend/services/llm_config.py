@@ -9,12 +9,30 @@ from backend.models import BusinessUnitLLMConfigModel, SystemConfigModel
 
 SUPPORTED_LLM_PROVIDERS = {"nvidia", "gemini", "openai", "claude"}
 DEFAULT_GEMINI_REASONING_MODEL = "gemini-3.8-flash"
+DEPRECATED_GEMINI_REASONING_MODELS = {
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+}
+
+
+def resolve_gemini_model(model: str | None) -> str:
+    """Move retired or restricted Gemini model IDs to the supported default."""
+    requested = (model or "").strip()
+    configured_default = (os.getenv("GEMINI_LLM_MODEL") or DEFAULT_GEMINI_REASONING_MODEL).strip()
+    if configured_default.lower() in DEPRECATED_GEMINI_REASONING_MODELS:
+        configured_default = DEFAULT_GEMINI_REASONING_MODEL
+    if not requested or requested.lower() in DEPRECATED_GEMINI_REASONING_MODELS:
+        return configured_default
+    return requested
 
 
 def get_gcp_default_llm_config() -> dict:
     """Return the Cloud Run Gemini default without exposing its key to API callers."""
     api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
-    model = (os.getenv("GEMINI_LLM_MODEL") or DEFAULT_GEMINI_REASONING_MODEL).strip()
+    model = resolve_gemini_model(os.getenv("GEMINI_LLM_MODEL"))
     return {
         "provider": "gemini",
         "llm_model": model,
@@ -73,7 +91,7 @@ def get_business_unit_llm_configs(business_unit: str) -> list[dict]:
         return [
             {
                 "provider": row.provider,
-                "llm_model": row.llm_model,
+                "llm_model": resolve_gemini_model(row.llm_model) if normalized_provider == "gemini" else row.llm_model,
                 "is_configured": bool(row.api_key_encrypted),
                 "is_active": bool(row.is_active),
             }
@@ -143,7 +161,7 @@ def update_business_unit_llm_config(
             )
             db.add(row)
         else:
-            row.llm_model = llm_model.strip()
+            row.llm_model = resolve_gemini_model(llm_model) if normalized_provider == "gemini" else llm_model.strip()
             if clean_key:
                 row.api_key_encrypted = encrypt_api_key(clean_key)
 
@@ -262,7 +280,11 @@ def get_llm_config(business_unit: str | None = None):
             return {
                 "business_unit": config.business_unit,
                 "provider": config.provider,
-                "llm_model": config.llm_model,
+                "llm_model": (
+                    resolve_gemini_model(config.llm_model)
+                    if config.provider == "gemini"
+                    else config.llm_model
+                ),
                 "api_key": decrypt_api_key(config.api_key_encrypted),
                 "is_configured": bool(config.api_key_encrypted),
             }
