@@ -8,6 +8,21 @@ from backend.database import SessionLocal, engine
 from backend.models import BusinessUnitLLMConfigModel, SystemConfigModel
 
 SUPPORTED_LLM_PROVIDERS = {"nvidia", "gemini", "openai", "claude"}
+DEFAULT_GEMINI_REASONING_MODEL = "gemini-3.8-flash"
+
+
+def get_gcp_default_llm_config() -> dict:
+    """Return the Cloud Run Gemini default without exposing its key to API callers."""
+    api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    model = (os.getenv("GEMINI_LLM_MODEL") or DEFAULT_GEMINI_REASONING_MODEL).strip()
+    return {
+        "provider": "gemini",
+        "llm_model": model,
+        "api_key": api_key,
+        "is_configured": bool(api_key),
+        "is_active": False,
+        "is_environment_fallback": True,
+    }
 
 
 def _fernet() -> Fernet:
@@ -155,6 +170,43 @@ def update_business_unit_llm_config(
         db.close()
 
 
+def use_gcp_default_for_business_unit(business_unit: str) -> dict:
+    """Deactivate saved provider overrides so the Cloud Run Gemini key becomes active."""
+    if not business_unit.strip():
+        raise ValueError("Business unit is required.")
+    default_config = get_gcp_default_llm_config()
+    if not default_config["is_configured"]:
+        raise ValueError(
+            "The Cloud Run Gemini default is not configured. Add the GEMINI_API_KEY "
+            "Secret Manager secret and grant the backend runtime service account access."
+        )
+
+    ensure_business_unit_llm_config_table()
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(BusinessUnitLLMConfigModel)
+            .filter(BusinessUnitLLMConfigModel.business_unit == business_unit)
+            .all()
+        )
+        for row in rows:
+            row.is_active = False
+        db.commit()
+        return {
+            "business_unit": business_unit,
+            "provider": default_config["provider"],
+            "llm_model": default_config["llm_model"],
+            "is_configured": True,
+            "config_source": "gcp_default",
+            "disabled_overrides": len(rows),
+        }
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
 def create_chat_model(provider: str, model: str, api_key: str, *, temperature: float = 0):
     normalized_provider = provider.strip().lower()
     if normalized_provider == "nvidia":
@@ -201,26 +253,11 @@ def get_llm_config(business_unit: str | None = None):
                 .first()
             )
             if not config:
-                # Cloud Run deployments already provide GEMINI_API_KEY as the
-                # shared platform fallback. Use it only when this business unit
-                # has no explicit active provider; a saved business-unit config
-                # always takes precedence.
-                fallback_key = os.getenv("GEMINI_API_KEY", "").strip()
-                if fallback_key:
-                    return {
-                        "business_unit": business_unit,
-                        "provider": "gemini",
-                        "llm_model": os.getenv("GEMINI_LLM_MODEL", "gemini-2.5-flash").strip(),
-                        "api_key": fallback_key,
-                        "is_configured": True,
-                        "is_environment_fallback": True,
-                    }
+                default_config = get_gcp_default_llm_config()
                 return {
                     "business_unit": business_unit,
-                    "provider": "",
-                    "llm_model": "",
-                    "api_key": "",
-                    "is_configured": False,
+                    **default_config,
+                    "is_configured": bool(default_config["is_configured"]),
                 }
             return {
                 "business_unit": config.business_unit,
