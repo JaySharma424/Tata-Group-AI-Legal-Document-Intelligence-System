@@ -199,6 +199,23 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
     }
   };
 
+  const handleRejectUser = async (user: PendingUserRecord) => {
+    if (!window.confirm(`Permanently delete the pending registration for ${user.email}?`)) return;
+    setApprovingUserId(user.id);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      await axios.post(`${API_BASE_URL}/admin/user-approvals/${user.id}/reject`, {}, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      setPendingUsers((current) => current.filter((pendingUser) => pendingUser.id !== user.id));
+    } catch (error: any) {
+      console.error('Failed to reject user:', error);
+      alert(error.response?.data?.detail || 'Could not reject this account.');
+    } finally {
+      setApprovingUserId(null);
+    }
+  };
+
   const fetchLlmConfig = useCallback(async () => {
     try {
       const token = sessionStorage.getItem('access_token');
@@ -479,6 +496,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
                       className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-black uppercase tracking-wide text-[#001021] disabled:opacity-50"
                     >
                       {approvingUserId === user.id ? 'Approving…' : 'Approve account'}
+                    </button>
+                    <button
+                      onClick={() => void handleRejectUser(user)}
+                      disabled={approvingUserId !== null}
+                      className="rounded-lg border border-rose-500/50 bg-rose-500/10 px-4 py-2 text-xs font-black uppercase tracking-wide text-rose-300 disabled:opacity-50"
+                    >
+                      {approvingUserId === user.id ? 'Processing…' : 'Reject & delete'}
                     </button>
                   </div>
                 </article>

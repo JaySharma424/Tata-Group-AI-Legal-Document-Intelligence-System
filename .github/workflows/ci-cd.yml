@@ -52,7 +52,6 @@ jobs:
       REGION: ${{ vars.GCP_REGION }}
       ARTIFACT_REPOSITORY: ${{ vars.GCP_ARTIFACT_REPOSITORY }}
       BACKEND_RUNTIME_SERVICE_ACCOUNT: ${{ vars.GCP_RUNTIME_SERVICE_ACCOUNT }}
-      BACKEND_URL: ${{ vars.GCP_BACKEND_URL }}
       GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +63,12 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
         with:
           project_id: ${{ vars.GCP_PROJECT_ID }}
+      - name: Resolve existing frontend origin
+        run: |
+          FRONTEND_ORIGIN="$(gcloud run services describe tata-ai-frontend --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)' 2>/dev/null || true)"
+          if [ -n "$FRONTEND_ORIGIN" ]; then
+            echo "FRONTEND_ORIGIN=$FRONTEND_ORIGIN" >> "$GITHUB_ENV"
+          fi
       - name: Build and publish backend image
         run: |
           gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
@@ -78,8 +83,17 @@ jobs:
             --region "$REGION" \
             --project "$PROJECT_ID" \
             --service-account "$BACKEND_RUNTIME_SERVICE_ACCOUNT" \
-            --update-env-vars "GEMINI_EMBEDDING_PROVIDER=vertexai,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION}" \
+            --allow-unauthenticated \
+            --update-env-vars "GEMINI_EMBEDDING_PROVIDER=vertexai,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION}${FRONTEND_ORIGIN:+,FRONTEND_ORIGIN=$FRONTEND_ORIGIN}" \
             --quiet
+      - name: Resolve deployed backend URL
+        run: |
+          BACKEND_URL="$(gcloud run services describe tata-ai-backend --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)')"
+          if [ -z "$BACKEND_URL" ]; then
+            echo "Cloud Run did not return the backend service URL." >&2
+            exit 1
+          fi
+          echo "BACKEND_URL=$BACKEND_URL" >> "$GITHUB_ENV"
       - name: Build and publish frontend image
         run: |
           FRONTEND_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${ARTIFACT_REPOSITORY}/frontend:${GITHUB_SHA}"
@@ -97,4 +111,5 @@ jobs:
             --image "$FRONTEND_IMAGE" \
             --region "$REGION" \
             --project "$PROJECT_ID" \
+            --allow-unauthenticated \
             --quiet

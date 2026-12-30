@@ -42,15 +42,9 @@ def resolve_user_role(
 
 
 def check_is_admin(user) -> bool:
-    """Verify if a user has admin privileges.
+    """Verify administrator access, with an immutable owner override.
 
-    Admin status is determined by the user's assigned role only. An email being
-    on the AUTHORIZED_ADMIN_EMAILS whitelist governs which roles a user may be
-    granted (see resolve_user_role) but does not by itself confer admin access;
-    a user explicitly assigned a non-admin role such as "Compliance Officer" is
-    not an admin even if their email is allowlisted.
-
-    Checks:
-    - User role is in ["Admin", "General Counsel", "Senior Reviewer"]
+    The verified owner account retains administrator privileges even if an
+    existing database row has a stale or incorrectly assigned role.
     """
-    return user.role in ADMIN_ROLES
+    return is_owner_admin_email(user.email) or user.role in ADMIN_ROLES
