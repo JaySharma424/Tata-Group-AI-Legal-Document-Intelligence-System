@@ -18,7 +18,10 @@ from backend.api.v1.admin_auth import (
 )
 from backend.api.v1.documents import _get_accessible_document
 from backend.api.v1 import review
-from backend.document_pipeline.clause_extraction.reasoning_service import (\n    LegalReasoningService,\n    LLMProviderInvocationError,\n    sanitize_provider_error,\n)\nfrom backend.document_pipeline.workers.document_worker import _evaluate_clauses_operation
+from backend.document_pipeline.clause_extraction.reasoning_service import (\n    LegalReasoningService,\n    LLMProviderInvocationError,\n    sanitize_provider_error,\n)\nfrom backend.document_pipeline.workers.document_worker import (
+    _evaluate_clauses_operation,
+    _flag_failed_analysis_for_manual_review,
+)
 from backend.document_pipeline.workers.document_worker import _persist_results_operation
 from backend.models import AuditLogModel, BusinessUnitLLMConfigModel, ClauseModel, DocumentModel, PipelineEventModel
 from backend.services import llm_config
@@ -897,3 +900,34 @@ def test_provider_invocation_failure_does_not_retry_each_clause():
         _evaluate_clauses_operation(state)
 
     assert reasoner.calls == 1
+
+def test_failed_clause_analysis_marks_document_for_manual_review():
+    document = SimpleNamespace(
+        job_id="failed-analysis-job",
+        requires_manual_review=False,
+        review_priority="Normal",
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+
+        def first(self):
+            return document
+
+    class Database:
+        def __init__(self):
+            self.committed = False
+
+        def query(self, *_models):
+            return Query()
+
+        def commit(self):
+            self.committed = True
+
+    db = Database()
+    _flag_failed_analysis_for_manual_review(db, "failed-analysis-job")
+
+    assert db.committed is True
+    assert document.requires_manual_review is True
+    assert document.review_priority == "HIGH"
