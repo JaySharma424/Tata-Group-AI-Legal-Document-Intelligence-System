@@ -748,7 +748,7 @@ def test_saved_provider_override_wins_over_gcp_default(monkeypatch):
     monkeypatch.setenv("LLM_CONFIG_ENCRYPTION_KEY", "override-test-secret")
     try:
         llm_config.update_business_unit_llm_config(
-            "Enterprise Legal", "gemini", "gemini-3.8-flash", "new-admin-key"
+            "Enterprise Legal", "gemini", "gemini-3.6-flash", "new-admin-key"
         )
         effective = llm_config.get_llm_config("Enterprise Legal")
         assert effective["provider"] == "gemini"
