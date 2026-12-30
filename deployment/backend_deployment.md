@@ -46,7 +46,8 @@ repository or command history:
 * `DATABASE_URL` — already present in the project at the last name-only check;
   verify that it points to the intended PostgreSQL database.
 * `JWT_SECRET` — required for signing and verifying authentication tokens.
-* `GEMINI_API_KEY` — required for Gemini-powered document analysis.
+* `GEMINI_API_KEY` — the Cloud Run default for Gemini-powered document analysis when no business-unit provider override is active. The CI/CD deployment attaches the latest secret version to the backend service.
+* `GEMINI_LLM_MODEL` — optional default model override; use `gemini-3.8-flash` unless a business-unit provider has its own model saved in the Admin portal.
 * `LLM_CONFIG_ENCRYPTION_KEY` — recommended dedicated secret for encrypting
   business-unit provider keys stored in PostgreSQL. If omitted, the backend
   derives an encryption key from `JWT_SECRET`; keep that secret stable while
@@ -150,8 +151,11 @@ are migrated as approved to preserve their current access.
 
 Administrators configure one or more provider keys per business unit in the
 Admin portal. Keys are encrypted before storage; saving a provider activates it
-for that business unit. Uploads are restricted to the signed-in user's business
-unit and require an active provider configuration there.
+for that business unit and its saved model/key become the effective override. If
+no provider override is active, the backend uses the Cloud Run `GEMINI_API_KEY`
+and `GEMINI_LLM_MODEL` defaults. The Admin portal also provides a “Use GCP
+Default” action that deactivates overrides without deleting their saved keys.
+Uploads are restricted to the signed-in user's business unit.
 
 ### 2a. Seed and verify Qdrant
 
