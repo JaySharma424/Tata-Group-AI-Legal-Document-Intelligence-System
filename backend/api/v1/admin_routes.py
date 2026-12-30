@@ -110,75 +110,30 @@ async def approve_pending_user(
     }
 
 
-class UserApprovalRequest(BaseModel):
-    role: Literal[
-        "Admin",
-        "General Counsel",
-        "Senior Reviewer",
-        "Compliance Officer",
-        "Procurement Specialist",
-        "Legal Analyst",
-    ] = "Compliance Officer"
-
-
-@router.get("/admin/user-approvals")
-async def get_pending_user_approvals(
-    current_user: UserModel = Depends(require_owner_user),
-    db: Session = Depends(get_db),
-):
-    pending_users = (
-        db.query(UserModel)
-        .filter(UserModel.approval_status == "PENDING")
-        .order_by(UserModel.created_at.asc())
-        .all()
-    )
-    return {
-        "users": [
-            {
-                "id": user.id,
-                "full_name": user.full_name,
-                "email": user.email,
-                "business_unit": user.business_unit,
-                "requested_role": user.role,
-                "created_at": user.created_at,
-            }
-            for user in pending_users
-        ]
-    }
-
-
-@router.post("/admin/user-approvals/{user_id}/approve")
-async def approve_pending_user(
+@router.post("/admin/user-approvals/{user_id}/reject")
+async def reject_pending_user(
     user_id: int,
-    request: UserApprovalRequest,
     current_user: UserModel = Depends(require_owner_user),
     db: Session = Depends(get_db),
 ):
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User registration not found.")
+    if is_owner_admin_email(user.email):
+        raise HTTPException(status_code=403, detail="The owner account cannot be rejected.")
     if user.approval_status != "PENDING":
-        raise HTTPException(status_code=409, detail="This user is no longer awaiting approval.")
+        raise HTTPException(status_code=409, detail="Only pending registrations can be rejected.")
 
-    user.approval_status = "APPROVED"
-    user.role = request.role
-    user.approved_by = current_user.email
-    user.approved_at = datetime.utcnow()
+    rejected_email = user.email
+    # UserModel cascades associated session rows on deletion. Pending accounts
+    # cannot authenticate or create documents, so their registration data and
+    # any associated login sessions are removed together.
+    db.delete(user)
     db.commit()
-    db.refresh(user)
     return {
-        "status": "approved",
-        "user": {
-            "id": user.id,
-            "full_name": user.full_name,
-            "email": user.email,
-            "business_unit": user.business_unit,
-            "role": user.role,
-            "approval_status": user.approval_status,
-            "approved_by": user.approved_by,
-            "approved_at": user.approved_at,
-        },
-        "message": f"{user.email} can now sign in with the {user.role} role.",
+        "status": "rejected",
+        "deleted_user": rejected_email,
+        "message": f"Rejected registration for {rejected_email} was permanently deleted.",
     }
 
 
