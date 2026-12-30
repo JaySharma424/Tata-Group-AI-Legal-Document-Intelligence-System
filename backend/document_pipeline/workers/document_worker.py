@@ -16,7 +16,12 @@ from backend.database import SessionLocal
 from backend.models import DocumentModel, DocumentPageModel, ClauseModel, PipelineEventModel
 from backend.services.rag_service import RAGKnowledgeService
 from backend.document_pipeline.normalization.normalization_service import ClauseNormalizationService
-from backend.document_pipeline.clause_extraction.reasoning_service import (\n    LegalReasoningService,\n    LLMProviderInvocationError,\n    LLMStructuredOutputError,\n    normalize_risk_level,\n)
+from backend.document_pipeline.clause_extraction.reasoning_service import (
+    LegalReasoningService,
+    LLMProviderInvocationError,
+    LLMStructuredOutputError,
+    normalize_risk_level,
+)
 
 logger = logging.getLogger(__name__)
 
