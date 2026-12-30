@@ -94,7 +94,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
     ? 'llm_settings'
     : section === 'user_approval'
       ? 'user_approvals'
-      : section === 'multiuser_dirctory'
+      : section === 'multiuser_directory'
         ? 'documents'
         : localAdminTab;
   const selectAdminTab = (tab: AdminTab) => {
@@ -105,7 +105,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
           ? 'llm_key_setting'
           : tab === 'user_approvals'
             ? 'user_approval'
-            : 'multiuser_dirctory'
+            : 'multiuser_directory'
       );
     }
   };

@@ -380,7 +380,16 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   };
 
   const totalPageCount = analysisResult?.metrics?.pages || (clauses.length > 0 ? Math.max(...clauses.map(c => parseInt(c?.page_reference || '1') || 1)) : 1);
-  const pageBreakdown = Array.isArray(analysisResult?.page_breakdown)
+  const pageBreakdown: Array<{
+    page: number;
+    ocr_confidence: number;
+    extracted_text?: string;
+    sections?: any[];
+    isHighQuality: boolean;
+    clauseCount: number;
+    sampleHeading: string;
+    sampleText: string;
+  }> = Array.isArray(analysisResult?.page_breakdown)
     ? analysisResult.page_breakdown.map((page: any) => ({
       ...page,
       isHighQuality: Number(page.ocr_confidence) >= 90,
@@ -389,6 +398,9 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
       sampleText: page.extracted_text || '',
     }))
     : [];
+  const baseOcrScore = pageBreakdown.length > 0
+    ? pageBreakdown.reduce((total, page) => total + (Number(page.ocr_confidence) || 0), 0) / pageBreakdown.length
+    : Number(analysisResult?.metrics?.ocr_confidence) || 0;
 
   return (
     <div className="p-8 space-y-8 min-h-screen text-slate-200 font-sans max-w-7xl mx-auto bg-[#000D1A] relative">

@@ -81,7 +81,7 @@ function AuthenticatedApp() {
   const routeSegments = location.pathname.split('/').filter(Boolean);
   const routeUserId = decodeRouteSegment(routeSegments[0] || '');
   const rawSection = routeSegments[1] || '';
-  const routeSection = ['llm_key_setting', 'user_approval', 'multiuser_dirctory', 'multiuser_directory']
+  const routeSection = ['llm_key_setting', 'user_approval', 'multiuser_directory', 'multiuser_directory']
     .includes(rawSection)
     ? 'admin'
     : rawSection;
@@ -93,7 +93,7 @@ function AuthenticatedApp() {
     ? 'llm_keysetting'
     : rawSection === 'user_approval'
       ? 'user_approval'
-      : rawSection === 'multiuser_dirctory' || rawSection === 'multiuser_directory'
+      : rawSection === 'multiuser_directory' || rawSection === 'multiuser_directory'
         ? 'multiuser_directory'
         : nestedSection === 'llm_keysetting' || nestedSection === 'llm_key_setting'
           ? 'llm_keysetting'
@@ -108,7 +108,7 @@ function AuthenticatedApp() {
         ? 'ocr'
         : 'clauses';
   const isAdminSection = routeSection === 'admin';
-  const isLegacySection = ['llm_key_setting', 'user_approval', 'multiuser_dirctory', 'multiuser_directory']
+  const isLegacySection = ['llm_key_setting', 'user_approval', 'multiuser_directory', 'multiuser_directory']
     .includes(rawSection);
   const isValidWorkspacePath = routeSection === 'workspace'
     && (routeSegments.length === 2 || (
@@ -119,7 +119,7 @@ function AuthenticatedApp() {
   const isValidAdminPath = routeSection === 'admin'
     && (routeSegments.length === 2 || (
       routeSegments.length === 3
-      && ['llm_keysetting', 'llm_key_setting', 'user_approval', 'multiuser_directory', 'multiuser_dirctory']
+      && ['llm_keysetting', 'llm_key_setting', 'user_approval', 'multiuser_directory', 'multiuser_directory']
         .includes(nestedSection)
     ));
   const hasValidRoute = routeUserId === userIdentity
@@ -174,7 +174,7 @@ function AuthenticatedApp() {
         ? `${userRouteBase}/admin/llm_keysetting`
         : rawSection === 'user_approval'
           ? `${userRouteBase}/admin/user_approval`
-          : rawSection === 'multiuser_dirctory' || rawSection === 'multiuser_directory'
+          : rawSection === 'multiuser_directory' || rawSection === 'multiuser_directory'
             ? `${userRouteBase}/admin/multiuser_directory`
             : `${userRouteBase}/overview`;
       navigate(legacyTarget, { replace: true });
@@ -396,7 +396,7 @@ function AuthenticatedApp() {
                   ? 'llm_key_setting'
                   : adminPage === 'user_approval'
                     ? 'user_approval'
-                    : 'multiuser_dirctory'
+                    : 'multiuser_directory'
               }
               onSectionChange={(section) => {
                 navigateToSection(
