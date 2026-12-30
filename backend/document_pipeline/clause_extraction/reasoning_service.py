@@ -27,6 +27,29 @@ def robust_json_harvester(raw_text: str) -> List[Dict[str, Any]]:
     return []
 
 
+class LLMProviderInvocationError(RuntimeError):
+    """A provider/network/auth/quota failure; it must not trigger per-clause retries."""
+
+
+class LLMStructuredOutputError(RuntimeError):
+    """The model responded, but its output did not match the expected clause schema."""
+
+
+def sanitize_provider_error(exc: Exception, api_key: str = "") -> str:
+    """Return useful provider diagnostics without leaking credentials."""
+    detail = str(exc or "").strip()
+    if api_key:
+        detail = detail.replace(api_key, "[REDACTED]")
+    detail = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[REDACTED]", detail)
+    detail = re.sub(
+        r"(?i)(api[_ -]?key|authorization)(\\s*[:=]\\s*)([^\\s,;]+)",
+        r"\\1\\2[REDACTED]",
+        detail,
+    )
+    detail = " ".join(detail.split())
+    return detail[:360] or type(exc).__name__
+
+
 def normalize_risk_level(value: Any, fallback: Any = "MEDIUM") -> str:
     """Normalize model/taxonomy risk labels to the database's canonical values."""
     def classify(candidate: Any) -> str | None:
@@ -101,8 +124,15 @@ Return ONLY a valid JSON array of objects with these exact keys:
         try:
             response = create_chat_model(provider, selected_llm, api_key).invoke(prompt)
         except Exception as exc:
-            print(f"[WARN] LLM evaluation failed for {provider} ({type(exc).__name__}).")
-            raise RuntimeError(f"LLM evaluation failed for {provider}.") from exc
+            safe_detail = sanitize_provider_error(exc, api_key)
+            print(
+                f"[WARN] LLM provider request failed "
+                f"(provider={provider}, model={selected_llm}, error_type={type(exc).__name__}, "
+                f"detail={safe_detail})."
+            )
+            raise LLMProviderInvocationError(
+                f"{provider} model '{selected_llm}' request failed: {safe_detail}"
+            ) from exc
 
         raw_output = response.content if isinstance(response.content, str) else json.dumps(response.content)
         parsed = robust_json_harvester(raw_output)
@@ -111,9 +141,10 @@ Return ONLY a valid JSON array of objects with these exact keys:
             if isinstance(item, dict) and "clause_type" in item and "extracted_text" in item
         ]
         if len(valid) != len(normalized_clauses):
-            raise RuntimeError(
-                f"The configured {provider} model returned {len(valid)} clause analyses "
-                f"for {len(normalized_clauses)} input clauses."
+            raise LLMStructuredOutputError(
+                f"The configured {provider} model returned {len(valid)} valid clause analyses "
+                f"for {len(normalized_clauses)} input clauses. The request reached the provider, "
+                "but its response did not match the required JSON schema."
             )
 
         results = []
