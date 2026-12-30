@@ -27,6 +27,21 @@ def robust_json_harvester(raw_text: str) -> List[Dict[str, Any]]:
     return []
 
 
+def normalize_risk_level(value: Any, fallback: Any = "MEDIUM") -> str:
+    """Normalize model/taxonomy risk labels to the database's canonical values."""
+    def classify(candidate: Any) -> str | None:
+        normalized = re.sub(r"[^A-Z]+", " ", str(candidate or "").upper()).strip()
+        if re.search(r"\b(HIGH|CRITICAL|SEVERE|EXTREME)\b", normalized):
+            return "HIGH"
+        if re.search(r"\b(MEDIUM|MODERATE|ELEVATED)\b", normalized):
+            return "MEDIUM"
+        if re.search(r"\b(LOW|MINOR|ROUTINE)\b", normalized):
+            return "LOW"
+        return None
+
+    return classify(value) or classify(fallback) or "MEDIUM"
+
+
 class LegalReasoningService:
     def evaluate_risk_and_reasoning(
         self,
@@ -107,6 +122,14 @@ Return ONLY a valid JSON array of objects with these exact keys:
             rationale = str(analysis.get("risk_rationale") or "").strip()
             if reference.casefold() not in rationale.casefold():
                 rationale = f"{rationale}\nPolicy citation: {reference}.".strip()
+            normalized_risk = normalize_risk_level(
+                analysis.get("risk_level"),
+                source.get("taxonomy_risk", "MEDIUM"),
+            )
+            if reference.casefold() == "missing-policy":
+                # A clause with no approved policy mapping always needs legal review,
+                # even if the model returns an erroneously low rating.
+                normalized_risk = "HIGH"
             results.append({
                 **source,
                 **analysis,
@@ -114,6 +137,7 @@ Return ONLY a valid JSON array of objects with these exact keys:
                 "confidence_score": float(source.get("confidence_score", 0.50)),
                 "rag_reference_used": reference,
                 "page_reference": str(source.get("page_reference", "1")),
+                "risk_level": normalized_risk,
                 "risk_rationale": rationale,
             })
         return results
