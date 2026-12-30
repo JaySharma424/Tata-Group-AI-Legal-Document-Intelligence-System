@@ -232,7 +232,7 @@ def create_chat_model(provider: str, model: str, api_key: str, *, temperature: f
         return ChatNVIDIA(model=model, api_key=api_key, temperature=temperature)
     if normalized_provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
-        return ChatGoogleGenerativeAI(model=model, google_api_key=api_key, temperature=temperature)
+        return ChatGoogleGenerativeAI(model=model, google_api_key=api_key, temperature=temperature, max_retries=1, timeout=45)
     if normalized_provider == "openai":
         from langchain_openai import ChatOpenAI
         return ChatOpenAI(model=model, api_key=api_key, temperature=temperature)
