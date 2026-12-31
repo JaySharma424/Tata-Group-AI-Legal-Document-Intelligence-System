@@ -1190,3 +1190,38 @@ def test_nvidia_chat_client_uses_extended_transport_timeout(monkeypatch):
     assert captured["model"] == "nvidia/nemotron-test"
     assert captured["api_key"] == "test-nvidia-key"
     assert captured["timeout"] == 180
+
+
+
+def test_nvidia_admin_connection_test_requires_structured_output(monkeypatch):
+    captured = {}
+
+    class StructuredRunnable:
+        def invoke(self, _prompt):
+            return {"status": "OK"}
+
+    class FakeNvidiaModel:
+        def with_structured_output(self, schema):
+            captured["schema"] = schema
+            return StructuredRunnable()
+
+    def fake_create_chat_model(provider, model, api_key, **kwargs):
+        captured.update({
+            "provider": provider,
+            "model": model,
+            "api_key": api_key,
+            **kwargs,
+        })
+        return FakeNvidiaModel()
+
+    monkeypatch.setattr(admin_routes, "create_chat_model", fake_create_chat_model)
+
+    admin_routes._test_dynamic_llm_connection(
+        "nvidia", "nvidia/structured-test-model", "test-key"
+    )
+
+    assert captured["provider"] == "nvidia"
+    assert captured["model"] == "nvidia/structured-test-model"
+    assert captured["api_key"] == "test-key"
+    assert captured["max_completion_tokens"] == 64
+    assert captured["schema"]["required"] == ["status"]
