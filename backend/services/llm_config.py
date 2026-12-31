@@ -266,6 +266,7 @@ def use_global_default_for_business_unit(business_unit: str) -> dict:
             .filter(_business_unit_filter(business_unit))
             .all()
         )
+        active_override_count = sum(1 for row in rows if row.is_active)
         for row in rows:
             row.is_active = False
         db.commit()
@@ -275,7 +276,7 @@ def use_global_default_for_business_unit(business_unit: str) -> dict:
             "llm_model": global_default.llm_model,
             "is_configured": bool(global_default.api_key_encrypted),
             "config_source": "global_default",
-            "disabled_overrides": sum(1 for row in rows if row.is_active is False),
+            "disabled_overrides": active_override_count,
         }
     except Exception:
         db.rollback()
