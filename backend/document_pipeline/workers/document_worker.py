@@ -22,6 +22,7 @@ from backend.document_pipeline.clause_extraction.reasoning_service import (
     LLMProviderInvocationError,
     LLMStructuredOutputError,
     normalize_risk_level,
+    sanitize_provider_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -460,11 +461,11 @@ def _evaluate_clauses_operation(state: dict) -> dict:
                 except LLMProviderInvocationError:
                     raise
                 except LLMStructuredOutputError as exc:
-                    raise RuntimeError(
+                    raise LLMStructuredOutputError(
                         f"The provider returned invalid JSON for clause {clause_index}: {exc}"
                     ) from exc
                 if len(single_result) != 1:
-                    raise RuntimeError(
+                    raise LLMStructuredOutputError(
                         f"The analysis provider returned no complete result for clause {clause_index}."
                     )
                 evaluated.extend(single_result)
@@ -638,6 +639,14 @@ def process_document(
             .first()
         )
         failed_stage = latest_event.step if latest_event else "UNKNOWN"
+        safe_error_message = sanitize_provider_error(e)
+        logger.exception(
+            "Document pipeline failed (job_id=%s, stage=%s, error_type=%s, detail=%s).",
+            effective_job_id,
+            failed_stage,
+            type(e).__name__,
+            safe_error_message,
+        )
         if failed_stage == "REASONING_EVALUATION":
             # A document whose automated legal reasoning failed must not remain
             # unflagged; route it to human review without inventing a risk rating.
@@ -649,18 +658,13 @@ def process_document(
                     "Could not flag failed analysis for manual review "
                     f"({type(flag_error).__name__})."
                 )
-            if isinstance(e, (LLMConfigurationError, LLMProviderInvocationError, LLMStructuredOutputError)):
-                user_message = f"Clause analysis failed: {str(e)[:420]}"
-            elif isinstance(e, RuntimeError) and "invalid JSON" in str(e).lower():
-                user_message = f"Clause analysis failed: {str(e)[:420]}"
-            else:
-                user_message = (
-                    f"Clause analysis failed ({type(e).__name__}). "
-                    "Open Admin > LLM & Key Settings and run Test Connection for the active provider."
-                )
+            user_message = (
+                f"Clause analysis failed ({type(e).__name__}): {safe_error_message}. "
+                "Check Admin > LLM & Key Settings and the active provider configuration."
+            )
         else:
             user_message = (
-                f"Document processing failed ({type(e).__name__}). "
+                f"Document processing failed ({type(e).__name__}): {safe_error_message}. "
                 "Check the audit history or contact your administrator."
             )
         try:
@@ -674,11 +678,7 @@ def process_document(
                 {
                     "langgraph_run": "failed",
                     "error_type": type(e).__name__,
-                    "error_message": (
-                        str(e)[:420]
-                        if isinstance(e, (LLMConfigurationError, LLMProviderInvocationError, LLMStructuredOutputError))
-                        else None
-                    ),
+                    "error_message": safe_error_message,
                     "failed_stage": failed_stage,
                 },
             )
