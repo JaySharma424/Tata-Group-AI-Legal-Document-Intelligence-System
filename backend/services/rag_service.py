@@ -339,6 +339,7 @@ class RAGKnowledgeService:
                 "score": round(rerank_score, 4),
                 "rerank_score": round(rerank_score, 4),
                 "keyword_score": round(keyword_score, 4),
+                "bm25_score": round(keyword_score, 4),
                 "search_method": (
                     "hybrid" if reference_id in semantic_ranks and reference_id in lexical_ranks
                     else "semantic" if reference_id in semantic_ranks
@@ -494,6 +495,9 @@ class RAGKnowledgeService:
 
         return {
             "collection": self.collection_name,
+            "embedding_provider": self.embedding_provider,
+            "embedding_model": self.embedding_model_name,
+            "embedding_dimension": self.vector_dim,
             "source_records": len(records),
             "upserted_points": upserted,
         }
