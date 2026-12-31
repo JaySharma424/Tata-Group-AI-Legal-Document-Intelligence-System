@@ -23,10 +23,14 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/requirements.txt
-      - name: Install backend dependencies
+      - name: Install backend test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements.txt pytest
+          # Model execution is covered by the production Docker build and the
+          # MiniLM embedding behavior is tested with deterministic model stubs.
+          # Avoid downloading the large PyTorch wheel a second time in unit CI.
+          grep -v '^sentence-transformers' backend/requirements.txt > /tmp/backend-requirements-ci.txt
+          python -m pip install -r /tmp/backend-requirements-ci.txt pytest
       - name: Run backend regression tests
         run: python -m pytest tests/test_rag_qdrant.py tests/test_admin_authorization.py -q
       - uses: actions/setup-node@v4
