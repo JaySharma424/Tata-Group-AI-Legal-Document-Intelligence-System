@@ -166,8 +166,6 @@ def test_lexical_fallback_retrieves_policy_without_qdrant(monkeypatch):
 
 def test_hybrid_search_uses_keyword_match_and_reranks_candidates(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
-    service.has_api_key = False
-    service.client = None
     service.qdrant_configured = False
     service.qdrant = None
     policies = [
