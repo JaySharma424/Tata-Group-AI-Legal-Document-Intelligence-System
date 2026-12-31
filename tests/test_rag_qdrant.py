@@ -649,3 +649,52 @@ def test_unconfigured_new_business_unit_upload_is_blocked_with_admin_guidance(mo
 
     assert error.value.status_code == 503
     assert "All Business Units (default)" in error.value.detail
+
+
+
+def test_policy_reindex_chunks_long_rules_with_reference_and_section_context():
+    service = object.__new__(RAGKnowledgeService)
+    policy = {
+        "id": "policy-001",
+        "reference_id": "POLICY-001",
+        "title": "Supplier Liability",
+        "category": "Liability",
+        "jurisdiction": "India",
+        "risk_level": "HIGH",
+        "guidance": "The supplier liability must be capped.",
+        "source_file": "liability.txt",
+        "search_text": "1. Liability. " + ("The supplier liability must be capped and approved by Legal. " * 100),
+        "guidelines": "Escalate uncapped liabilities.",
+    }
+
+    chunks = service._build_policy_embedding_chunks([policy])
+
+    assert len(chunks) > 1
+    assert all("Policy title: Supplier Liability" in chunk["embedding_text"] for chunk in chunks)
+    assert all("Reference ID: POLICY-001" in chunk["embedding_text"] for chunk in chunks)
+    assert all(chunk["chunk_count"] == len(chunks) for chunk in chunks)
+    assert [chunk["chunk_index"] for chunk in chunks] == list(range(len(chunks)))
+    assert len({chunk["point_id"] for chunk in chunks}) == len(chunks)
+
+
+def test_uploaded_document_chunk_defaults_fit_local_minilm_context_and_keep_page_context():
+    pages = [{
+        "page": 1,
+        "text": "1. LIABILITY AND INDEMNITY\n" + (
+            "The supplier shall maintain a reasonable liability cap and indemnify the customer. "
+            * 80
+        ),
+    }, {
+        "page": 2,
+        "text": "2. DATA RETENTION\n" + (
+            "The supplier shall delete confidential information after expiry. "
+            * 60
+        ),
+    }]
+
+    chunks = segment_page_clauses_granular(pages)
+
+    assert len(chunks) > 2
+    assert all(len(chunk["text"]) <= 1020 for chunk in chunks)
+    assert any("LIABILITY AND INDEMNITY" in chunk["text"] for chunk in chunks)
+    assert any(chunk["page"] == 1 and chunk["page_end"] == 2 for chunk in chunks)
