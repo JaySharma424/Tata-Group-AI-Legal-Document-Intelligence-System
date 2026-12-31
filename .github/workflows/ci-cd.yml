@@ -122,7 +122,7 @@ jobs:
             --set-env-vars "QDRANT_COLLECTION=tata_legal_knowledge_v5_minilm_l6_v2,EMBEDDING_MODEL_NAME=sentence-transformers/all-MiniLM-L6-v2,EMBEDDING_DEVICE=cpu,EMBEDDING_BATCH_SIZE=32"
             --set-secrets "DATABASE_URL=DATABASE_URL:latest,QDRANT_URL=QDRANT_URL:latest,QDRANT_API_KEY=QDRANT_API_KEY:latest"
             --command python
-            --args "-m,backend.scripts.sync_qdrant"
+            --args=-m,backend.scripts.sync_qdrant
           )
           if [ -n "$CLOUDSQL_INSTANCES" ]; then
             JOB_ARGS+=(--set-cloudsql-instances "$CLOUDSQL_INSTANCES")
