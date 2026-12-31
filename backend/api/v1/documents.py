@@ -248,7 +248,11 @@ async def upload_document(
     if not active_key:
         raise HTTPException(
             status_code=503,
-            detail=f"No active extraction provider is configured for {business_unit}. Contact your administrator.",
+            detail=(
+                f"No active extraction provider is configured for {business_unit}. "
+                "Ask an administrator to save a provider under All Business Units (default) "
+                "or configure an override for this business unit."
+            ),
         )
     active_model = active_config.get("llm_model", "")
     active_provider = active_config.get("provider", "")

@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import re
+import numpy as np
 from types import SimpleNamespace
 
 import docx
@@ -18,7 +19,8 @@ from backend.document_pipeline.workers.document_worker import (
     extract_text_and_confidence_all_pages,
     segment_page_clauses_granular,
 )
-from backend.services.rag_service import RAGKnowledgeService
+from backend.services.rag_service import DEFAULT_QDRANT_COLLECTION, RAGKnowledgeService
+from backend.document_pipeline.clause_extraction.reasoning_service import LLMStructuredOutputError, sanitize_provider_error
 
 
 class FakeQdrant:
@@ -34,7 +36,7 @@ class FakeQdrant:
         )
 
     def create_collection(self, collection_name, vectors_config):
-        assert vectors_config.size == 768
+        assert vectors_config.size == 384
         self.collection_names.add(collection_name)
 
     def get_collection(self, collection_name):
@@ -42,7 +44,7 @@ class FakeQdrant:
         return SimpleNamespace(
             config=SimpleNamespace(
                 params=SimpleNamespace(
-                    vectors=VectorParams(size=768, distance=Distance.COSINE)
+                    vectors=VectorParams(size=384, distance=Distance.COSINE)
                 )
             )
         )
@@ -66,7 +68,7 @@ def test_static_policy_files_load_structured_references():
 def test_qdrant_sync_creates_collection_and_upserts_idempotently(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
     service.collection_name = "test-legal-policies"
-    service.vector_dim = 768
+    service.vector_dim = 384
     service.qdrant_configured = True
     service.qdrant = FakeQdrant()
     policy = {
@@ -85,7 +87,7 @@ def test_qdrant_sync_creates_collection_and_upserts_idempotently(monkeypatch):
     monkeypatch.setattr(
         service,
         "_get_embeddings",
-        lambda texts: [[0.1] * 768 for _ in texts],
+        lambda texts: [[0.1] * 384 for _ in texts],
     )
 
     first_sync = service.sync_knowledge_base_to_qdrant()
@@ -93,37 +95,56 @@ def test_qdrant_sync_creates_collection_and_upserts_idempotently(monkeypatch):
     second_sync = service.sync_knowledge_base_to_qdrant()
 
     assert first_sync["upserted_points"] == 1
+    assert first_sync["embedding_model"] == "sentence-transformers/all-MiniLM-L6-v2"
+    assert first_sync["embedding_dimension"] == 384
+    assert first_sync["collection"] == "test-legal-policies"
     assert second_sync["upserted_points"] == 1
     assert first_ids == set(service.qdrant.points)
     assert service.qdrant.points[next(iter(first_ids))].payload["ref"] == "POLICY-001"
 
 
-def test_vertex_embedding_client_uses_project_identity(monkeypatch):
+def test_local_minilm_embedding_model_returns_normalized_384d_vectors(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
-    expected_client = object()
-    monkeypatch.setenv("GEMINI_EMBEDDING_PROVIDER", "vertexai")
-    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "legal-project")
-    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+    service.vector_dim = 384
+    service.embedding_model_name = "sentence-transformers/all-MiniLM-L6-v2"
+    service.embedding_device = "cpu"
+    captured = {}
+
+    class FakeModel:
+        def encode(self, texts, **kwargs):
+            captured["texts"] = texts
+            captured["kwargs"] = kwargs
+            return np.ones((len(texts), 384), dtype=np.float32)
+
     monkeypatch.setattr(
-        "backend.services.rag_service.genai.Client",
-        lambda **kwargs: (kwargs, expected_client),
+        "backend.services.rag_service._load_local_embedding_model",
+        lambda model_name, device: (
+            captured.update({"model_name": model_name, "device": device}) or FakeModel()
+        ),
     )
 
-    client_options, client = service._create_embedding_client("ignored-api-key")
+    embeddings = service._get_embeddings(["liability cap", "data retention"])
 
-    assert client is expected_client
-    assert client_options["vertexai"] is True
-    assert client_options["project"] == "legal-project"
-    assert client_options["location"] == "us-central1"
-    assert client_options["http_options"].timeout == 120_000
-    assert client_options["http_options"].retry_options.attempts == 1
+    assert captured["model_name"] == "sentence-transformers/all-MiniLM-L6-v2"
+    assert captured["device"] == "cpu"
+    assert captured["kwargs"]["normalize_embeddings"] is True
+    assert captured["kwargs"]["show_progress_bar"] is False
+    assert len(embeddings) == 2
+    assert all(len(vector) == 384 for vector in embeddings)
+
+
+def test_local_embedding_validation_rejects_wrong_vector_dimension():
+    service = object.__new__(RAGKnowledgeService)
+    service.vector_dim = 384
+
+    with pytest.raises(ValueError, match="expected 384"):
+        service._fit_vector([0.1] * 768)
+
 
 
 def test_lexical_fallback_retrieves_policy_without_qdrant(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
-    service.vector_dim = 768
-    service.has_api_key = False
-    service.client = None
+    service.vector_dim = 384
     service.qdrant_configured = False
     service.qdrant = None
     policy = {
@@ -148,8 +169,6 @@ def test_lexical_fallback_retrieves_policy_without_qdrant(monkeypatch):
 
 def test_hybrid_search_uses_keyword_match_and_reranks_candidates(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
-    service.has_api_key = False
-    service.client = None
     service.qdrant_configured = False
     service.qdrant = None
     policies = [
@@ -179,20 +198,19 @@ def test_hybrid_search_uses_keyword_match_and_reranks_candidates(monkeypatch):
         },
     ]
     monkeypatch.setattr(service, "_load_knowledge_records", lambda: policies)
-    monkeypatch.setattr(service, "_get_embedding", lambda _query: [0.0] * 768)
+    monkeypatch.setattr(service, "_get_embedding", lambda _query: [0.0] * 384)
 
     results = service.hybrid_search("data retention period and deletion", top_k=2)
 
     assert results[0]["ref"] == "POLICY-RETENTION"
-    assert results[0]["search_method"] == "keyword"
+    assert results[0]["search_method"] == "bm25"
     assert results[0]["keyword_score"] == 1.0
+    assert results[0]["bm25_score"] == 1.0
     assert results[0]["rerank_score"] == results[0]["score"]
 
 
 def test_semantic_search_combines_keyword_and_vector_ranks(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
-    service.has_api_key = True
-    service.client = object()
     service.qdrant_configured = True
     service.collection_name = "test-policies"
     policies = [
@@ -234,7 +252,7 @@ def test_semantic_search_combines_keyword_and_vector_ranks(monkeypatch):
         }),
     ])
     monkeypatch.setattr(service, "_load_knowledge_records", lambda: policies)
-    monkeypatch.setattr(service, "_get_embedding", lambda _query: [0.1] * 768)
+    monkeypatch.setattr(service, "_get_embedding", lambda _query: [0.1] * 384)
 
     results = service.semantic_search("data retention period and deletion", top_k=2)
 
@@ -530,32 +548,6 @@ def test_pipeline_telemetry_aggregates_node_runs_and_failures():
 
 
 
-def test_gemini_embedding_client_uses_dedicated_gcp_key_with_bounded_retries(monkeypatch):
-    service = object.__new__(RAGKnowledgeService)
-    captured = {}
-    expected_client = object()
-    monkeypatch.setenv("GEMINI_EMBEDDING_PROVIDER", "api_key")
-    monkeypatch.setenv("GEMINI_API_KEY", "gcp-gemini-secret")
-    monkeypatch.setattr(
-        "backend.services.rag_service.genai.Client",
-        lambda **kwargs: captured.update(kwargs) or expected_client,
-    )
-
-    client = service._create_embedding_client("gcp-gemini-secret")
-
-    assert client is expected_client
-    assert captured["api_key"] == "gcp-gemini-secret"
-    assert captured["http_options"].timeout == 120_000
-    assert captured["http_options"].retry_options.attempts == 1
-
-
-def test_embedding_requests_do_not_add_a_second_retry_layer_by_default():
-    import inspect
-
-    assert inspect.signature(RAGKnowledgeService._get_embeddings).parameters["retries"].default == 1
-
-
-
 def test_clause_reasoning_uses_smaller_batches_to_bound_provider_latency():
     class Normalizer:
         def normalize_clauses(self, clauses):
@@ -584,3 +576,126 @@ def test_clause_reasoning_uses_smaller_batches_to_bound_provider_latency():
 
     assert len(result["final_clauses"]) == 4
     assert reasoner.batch_sizes == [3, 1]
+
+
+
+def test_clause_json_failures_keep_typed_error_instead_of_runtime_error():
+    class Normalizer:
+        def normalize_clauses(self, clauses):
+            return clauses
+
+    class Reasoner:
+        def evaluate_risk_and_reasoning(self, _clauses, **_kwargs):
+            raise LLMStructuredOutputError("NVIDIA response did not include valid clause JSON.")
+
+    with pytest.raises(LLMStructuredOutputError, match="valid clause JSON"):
+        document_worker._evaluate_clauses_operation({
+            "enriched_candidates": [{
+                "clause_type": "Liability",
+                "extracted_text": "Unlimited liability.",
+            }],
+            "normalization_service": Normalizer(),
+            "reasoning_service": Reasoner(),
+            "business_unit": "Procurement",
+            "user_role": "Procurement Specialist",
+        })
+
+
+def test_pipeline_diagnostics_redact_nvidia_provider_tokens():
+    token = "nvapi-abcdefghijklmnopqrstuvwxyz012345"
+    safe = sanitize_provider_error(
+        RuntimeError(f"provider rejected API key: {token}; HTTP 401 unauthorized"),
+    )
+    assert token not in safe
+    assert "[REDACTED]" in safe
+    assert "401" in safe
+
+
+def test_minilm_collection_default_is_a_new_384_dimension_version():
+    assert DEFAULT_QDRANT_COLLECTION == "tata_legal_knowledge_v5_minilm_l6_v2"
+    assert RAGKnowledgeService.__init__.__code__ is not None
+
+
+
+def test_unconfigured_new_business_unit_upload_is_blocked_with_admin_guidance(monkeypatch):
+    monkeypatch.setattr(documents_api, "get_llm_config", lambda _business_unit: {
+        "provider": "",
+        "llm_model": "",
+        "api_key": "",
+        "is_configured": False,
+        "config_source": "unconfigured",
+    })
+
+    class BackgroundTasks:
+        def add_task(self, *_args, **_kwargs):
+            raise AssertionError("A document must not be queued without an active provider.")
+
+    user = SimpleNamespace(
+        email="new.procurement@example.com",
+        role="Procurement Specialist",
+        business_unit="Procurement",
+    )
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(documents_api.upload_document(
+            background_tasks=BackgroundTasks(),
+            file=UploadFile(filename="new-vendor-agreement.txt", file=io.BytesIO(b"Vendor terms")),
+            business_unit="Procurement",
+            document_category="Vendor Agreement",
+            confidentiality_level="Confidential",
+            review_priority="High",
+            current_user=user,
+            db=object(),
+        ))
+
+    assert error.value.status_code == 503
+    assert "All Business Units (default)" in error.value.detail
+
+
+
+def test_policy_reindex_chunks_long_rules_with_reference_and_section_context():
+    service = object.__new__(RAGKnowledgeService)
+    policy = {
+        "id": "policy-001",
+        "reference_id": "POLICY-001",
+        "title": "Supplier Liability",
+        "category": "Liability",
+        "jurisdiction": "India",
+        "risk_level": "HIGH",
+        "guidance": "The supplier liability must be capped.",
+        "source_file": "liability.txt",
+        "search_text": "1. Liability. " + ("The supplier liability must be capped and approved by Legal. " * 100),
+        "guidelines": "Escalate uncapped liabilities.",
+    }
+
+    chunks = service._build_policy_embedding_chunks([policy])
+
+    assert len(chunks) > 1
+    assert all("Policy title: Supplier Liability" in chunk["embedding_text"] for chunk in chunks)
+    assert all("Reference ID: POLICY-001" in chunk["embedding_text"] for chunk in chunks)
+    assert all(chunk["chunk_count"] == len(chunks) for chunk in chunks)
+    assert [chunk["chunk_index"] for chunk in chunks] == list(range(len(chunks)))
+    assert len({chunk["point_id"] for chunk in chunks}) == len(chunks)
+
+
+def test_uploaded_document_chunk_defaults_fit_local_minilm_context_and_keep_page_context():
+    pages = [{
+        "page": 1,
+        "text": "1. LIABILITY AND INDEMNITY\n" + (
+            "The supplier shall maintain a reasonable liability cap and indemnify the customer. "
+            * 80
+        ),
+    }, {
+        "page": 2,
+        "text": "2. DATA RETENTION\n" + (
+            "The supplier shall delete confidential information after expiry. "
+            * 60
+        ),
+    }]
+
+    chunks = segment_page_clauses_granular(pages)
+
+    assert len(chunks) > 2
+    assert all(len(chunk["text"]) <= 1020 for chunk in chunks)
+    assert any("LIABILITY AND INDEMNITY" in chunk["text"] for chunk in chunks)
+    assert any(chunk["page"] == 1 for chunk in chunks)
+    assert any(chunk["page"] == 2 for chunk in chunks)

@@ -1,9 +1,11 @@
 from types import SimpleNamespace
 import asyncio
+import io
+import json
 import sys
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -11,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 from backend.api.v1 import admin_routes
 from backend.api.v1 import auth
 from backend.api.v1 import chat
+from backend.api.v1 import documents as documents_api
 from backend.api.v1.admin_auth import (
     OWNER_ADMIN_EMAIL,
     check_is_admin,
@@ -22,6 +25,7 @@ from backend.api.v1 import review
 from backend.document_pipeline.clause_extraction.reasoning_service import (
     LegalReasoningService,
     LLMProviderInvocationError,
+    LLMStructuredOutputError,
     sanitize_provider_error,
 )
 from backend.document_pipeline.workers.document_worker import (
@@ -377,6 +381,18 @@ def test_llm_config_never_returns_key_material(monkeypatch):
             "is_active": True,
         }],
     )
+    monkeypatch.setattr(admin_routes, "get_llm_config", lambda _business_unit: {
+        "provider": "gemini",
+        "llm_model": "gemini-test",
+        "is_configured": True,
+        "config_source": "admin_override",
+    })
+    monkeypatch.setattr(admin_routes, "get_gcp_default_llm_config", lambda: {
+        "provider": "gemini",
+        "llm_model": "gemini-default-test",
+        "api_key": "",
+        "is_configured": False,
+    })
     monkeypatch.setattr(
         admin_routes,
         "update_business_unit_llm_config",
@@ -426,6 +442,9 @@ def test_business_unit_config_does_not_fall_back_to_global_key(monkeypatch):
 
         def first(self):
             return None
+
+        def all(self):
+            return []
 
     class Database:
         def query(self, *_models):
@@ -688,7 +707,7 @@ def test_owner_account_cannot_be_rejected():
         ))
     assert error.value.status_code == 403
 
-def test_business_unit_config_uses_cloud_run_gemini_fallback_when_unconfigured(monkeypatch):
+def test_new_business_unit_does_not_implicitly_call_gemini_38_fallback(monkeypatch):
     class Query:
         def filter(self, *_conditions):
             return self
@@ -698,6 +717,9 @@ def test_business_unit_config_uses_cloud_run_gemini_fallback_when_unconfigured(m
 
         def first(self):
             return None
+
+        def all(self):
+            return []
 
     class Database:
         def query(self, *_models):
@@ -711,13 +733,190 @@ def test_business_unit_config_uses_cloud_run_gemini_fallback_when_unconfigured(m
     monkeypatch.setenv("GEMINI_API_KEY", "cloud-run-gemini-test-key")
     monkeypatch.delenv("GEMINI_LLM_MODEL", raising=False)
 
-    result = llm_config.get_llm_config("Enterprise Legal")
+    result = llm_config.get_llm_config("Procurement")
 
-    assert result["provider"] == "gemini"
-    assert result["llm_model"] == "gemini-3.8-flash"
-    assert result["api_key"] == "cloud-run-gemini-test-key"
-    assert result["is_configured"] is True
-    assert result["is_environment_fallback"] is True
+    assert result["provider"] == ""
+    assert result["llm_model"] == ""
+    assert result["api_key"] == ""
+    assert result["is_configured"] is False
+    assert result["config_source"] == "unconfigured"
+
+
+def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    BusinessUnitLLMConfigModel.__table__.create(bind=engine, checkfirst=True)
+    monkeypatch.setattr(llm_config, "engine", engine)
+    monkeypatch.setattr(
+        llm_config,
+        "SessionLocal",
+        sessionmaker(bind=engine, autoflush=False),
+    )
+    monkeypatch.setenv("LLM_CONFIG_ENCRYPTION_KEY", "integration-admin-key-secret")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-fallback-must-not-be-used")
+    test_connection = {}
+    reasoning_call = {}
+
+    class FakeReasoningResponse:
+        content = json.dumps([{
+            "clause_type": "Liability",
+            "extracted_text": "Unlimited liability exposure.",
+            "confidence_score": 0.91,
+            "risk_level": "HIGH",
+            "risk_rationale": "POLICY-001 requires an approved liability cap.",
+            "rag_reference_used": "POLICY-001",
+            "page_reference": "1",
+            "involved_party": "Supplier",
+            "obligation_owner": "Legal",
+            "recommended_action": "Amend clause",
+            "proposed_redline": "Liability shall be capped at the agreed fees.",
+        }])
+
+    class FakeReasoningModel:
+        def invoke(self, _prompt):
+            return FakeReasoningResponse()
+
+    def fake_create_chat_model(provider, model, api_key):
+        reasoning_call.update({"provider": provider, "model": model, "api_key": api_key})
+        return FakeReasoningModel()
+
+    monkeypatch.setattr(
+        admin_routes,
+        "_test_dynamic_llm_connection",
+        lambda provider, model, key: test_connection.update({
+            "provider": provider, "model": model, "api_key": key,
+        }),
+    )
+    monkeypatch.setattr(
+        "backend.document_pipeline.clause_extraction.reasoning_service.create_chat_model",
+        fake_create_chat_model,
+    )
+
+    api_key = "nvapi-integration-test-secret"
+    request = admin_routes.LLMConfigRequest(
+        business_unit="Enterprise Legal",
+        provider="nvidia",
+        llm_model="nvidia/nemotron-test",
+        api_key=api_key,
+    )
+    connection_result = asyncio.run(admin_routes.test_llm_connection(request))
+    save_result = asyncio.run(admin_routes.update_config(request))
+    saved_key_test = asyncio.run(admin_routes.test_llm_connection(
+        admin_routes.LLMConfigRequest(
+            business_unit="Enterprise Legal",
+            provider="nvidia",
+            llm_model="nvidia/nemotron-test",
+            api_key=None,
+        )
+    ))
+    default_result = asyncio.run(admin_routes.set_global_default("Enterprise Legal"))
+
+    assert connection_result["status"] == "success"
+    assert saved_key_test["status"] == "success"
+    assert test_connection["api_key"] == api_key
+    assert test_connection == {
+        "provider": "nvidia",
+        "model": "nvidia/nemotron-test",
+        "api_key": api_key,
+    }
+    assert save_result["status"] == "success"
+    assert default_result["status"] == "success"
+
+    # Simulate an old Procurement-specific Gemini override that was causing
+    # new uploads in that unit to call the overloaded Gemini 3.8 model.
+    llm_config.update_business_unit_llm_config(
+        "Procurement",
+        "gemini",
+        "gemini-3.8-flash",
+        "stale-procurement-gemini-key",
+    )
+    assert llm_config.get_llm_config("Procurement")["provider"] == "gemini"
+    inherit_result = asyncio.run(admin_routes.activate_global_default("Procurement"))
+    assert inherit_result["status"] == "success"
+    with llm_config.SessionLocal() as db:
+        procurement_gemini = db.query(BusinessUnitLLMConfigModel).filter(
+            BusinessUnitLLMConfigModel.business_unit == "Procurement",
+            BusinessUnitLLMConfigModel.provider == "gemini",
+        ).one()
+        assert procurement_gemini.is_active is False
+        assert llm_config.decrypt_api_key(procurement_gemini.api_key_encrypted) == "stale-procurement-gemini-key"
+
+    effective = llm_config.get_llm_config("Procurement")
+    assert effective["provider"] == "nvidia"
+    assert effective["llm_model"] == "nvidia/nemotron-test"
+    assert effective["api_key"] == api_key
+    assert effective["config_source"] == "global_default"
+
+    evaluated = LegalReasoningService().evaluate_risk_and_reasoning(
+        [{
+            "clause_type": "Liability",
+            "extracted_text": "Unlimited liability exposure.",
+            "rag_reference_used": "POLICY-001",
+            "matched_policy_text": "Liability shall be capped.",
+            "taxonomy_risk": "HIGH",
+            "page_reference": "1",
+            "confidence_score": 0.91,
+        }],
+        business_unit="Procurement",
+        user_role="Procurement Specialist",
+    )
+    assert evaluated[0]["risk_level"] == "HIGH"
+    assert reasoning_call == {
+        "provider": "nvidia",
+        "model": "nvidia/nemotron-test",
+        "api_key": api_key,
+    }
+
+    class BackgroundTasks:
+        def __init__(self):
+            self.tasks = []
+
+        def add_task(self, function, *args):
+            self.tasks.append((function, args))
+
+    class Database:
+        def __init__(self):
+            self.document = None
+
+        def add(self, document):
+            self.document = document
+
+        def commit(self):
+            pass
+
+    user = SimpleNamespace(
+        email="procurement.user@example.com",
+        role="Procurement Specialist",
+        business_unit="Procurement",
+    )
+    tasks = BackgroundTasks()
+    db = Database()
+    upload_result = asyncio.run(documents_api.upload_document(
+        background_tasks=tasks,
+        file=UploadFile(
+            filename="procurement-agreement.txt",
+            file=io.BytesIO(b"Supplier agrees to the unlimited liability terms."),
+        ),
+        business_unit="Procurement",
+        document_category="Vendor Agreement",
+        confidentiality_level="Confidential",
+        review_priority="High",
+        document_type="MSA",
+        counterparty="Vendor Ltd",
+        jurisdiction="India",
+        current_user=user,
+        db=db,
+    ))
+
+    assert upload_result["status"] == "processing"
+    assert len(tasks.tasks) == 1
+    assert tasks.tasks[0][1][-1] == "Procurement"
+    assert db.document.business_unit == "Procurement"
+    assert db.document.llm_model_used == "nvidia:nvidia/nemotron-test"
+    engine.dispose()
 
 def test_gcp_default_can_be_activated_without_deleting_saved_provider_keys(monkeypatch):
     engine = create_engine(

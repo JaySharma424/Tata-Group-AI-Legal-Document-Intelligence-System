@@ -52,7 +52,10 @@ interface PendingUserRecord {
   created_at: string;
 }
 
+const DEFAULT_PROVIDER_SCOPE = '__default__';
+
 const BUSINESS_UNITS = [
+  DEFAULT_PROVIDER_SCOPE,
   'Enterprise Legal',
   'Compliance & Risk',
   'Procurement',
@@ -126,14 +129,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
   
   // LLM Config State
   const [businessUnits, setBusinessUnits] = useState(BUSINESS_UNITS);
-  const [selectedBusinessUnit, setSelectedBusinessUnit] = useState(BUSINESS_UNITS[0]);
+  const [selectedBusinessUnit, setSelectedBusinessUnit] = useState(DEFAULT_PROVIDER_SCOPE);
   const [selectedProvider, setSelectedProvider] = useState<ProviderStatus['provider']>('gemini');
   const [providerConfigs, setProviderConfigs] = useState<ProviderStatus[]>([]);
   const [selectedLlm, setSelectedLlm] = useState(PROVIDER_DEFAULTS.gemini);
   const [apiKey, setApiKey] = useState('');
   const [keyConfigured, setKeyConfigured] = useState(false);
-  const [activeConfigSource, setActiveConfigSource] = useState<'admin_override' | 'gcp_default' | 'unconfigured'>('unconfigured');
+  const [activeConfigSource, setActiveConfigSource] = useState<'admin_override' | 'global_default' | 'gcp_default' | 'unconfigured'>('unconfigured');
   const [gcpDefaultConfigured, setGcpDefaultConfigured] = useState(false);
+  const [globalDefaultConfigured, setGlobalDefaultConfigured] = useState(false);
   const [configSaving, setConfigSaving] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; msg: string } | null>(null);
@@ -218,7 +222,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
     }
   };
 
-  const fetchLlmConfig = useCallback(async (provider: ProviderStatus['provider'] = selectedProvider) => {
+  const fetchLlmConfig = useCallback(async (
+    provider: ProviderStatus['provider'] = selectedProvider,
+    preferEffectiveProvider = false,
+  ) => {
     try {
       const token = sessionStorage.getItem('access_token');
       const response = await axios.get(`${API_BASE_URL}/admin/llm-config`, {
@@ -226,20 +233,29 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
         headers: { Authorization: `Bearer ${token}` }
       });
       const configs: ProviderStatus[] = response.data.providers || [];
+      const effectiveProvider = response.data.provider as ProviderStatus['provider'] | '';
+      const providerToDisplay = preferEffectiveProvider && effectiveProvider
+        ? effectiveProvider
+        : provider;
+      const selectedConfig = configs.find((item) => item.provider === providerToDisplay);
+      const isEffectiveProvider = Boolean(effectiveProvider && providerToDisplay === effectiveProvider);
+
       setProviderConfigs(configs);
       setActiveConfigSource(response.data.config_source || 'unconfigured');
       setGcpDefaultConfigured(Boolean(response.data.gcp_default_available));
-      const current = configs.find((item) => item.provider === provider);
-      const isGcpDefault = provider === 'gemini' && response.data.config_source === 'gcp_default';
+      setGlobalDefaultConfigured(Boolean(response.data.global_default_available));
+      if (preferEffectiveProvider && effectiveProvider) {
+        setSelectedProvider(effectiveProvider);
+      }
       setSelectedLlm(
-        (isGcpDefault ? response.data.llm_model : '')
-        || current?.llm_model
-        || PROVIDER_DEFAULTS[provider]
+        (isEffectiveProvider ? response.data.llm_model : '')
+        || selectedConfig?.llm_model
+        || PROVIDER_DEFAULTS[providerToDisplay]
       );
       setKeyConfigured(
-        isGcpDefault
+        isEffectiveProvider
           ? Boolean(response.data.is_configured)
-          : Boolean(current?.is_configured)
+          : Boolean(selectedConfig?.is_configured)
       );
     } catch (err) {
       console.error('Failed to load LLM config:', err);
@@ -254,7 +270,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
         const units = response.data?.business_units;
         if (Array.isArray(units) && units.length > 0) {
           setBusinessUnits(units);
-          setSelectedBusinessUnit((current) => units.includes(current) ? current : units[0]);
+          setSelectedBusinessUnit((current) => current === DEFAULT_PROVIDER_SCOPE || units.includes(current) ? current : units[0]);
         }
       })
       .catch((error) => console.warn('Business-unit list could not be refreshed.', error));
@@ -268,6 +284,75 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       window.removeEventListener('audit_updated', handleAuditUpdate);
     };
   }, [fetchAdminDocuments, fetchPendingUsers, isOwner]);
+  const handleSetGlobalDefault = async () => {
+    if (!window.confirm(
+      `Use the active ${selectedProvider} provider for ${selectedBusinessUnit} as the default for business units without their own override?`
+    )) return;
+
+    setConfigSaving(true);
+    setTestResult(null);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      const response = await axios.post(
+        `${API_BASE_URL}/admin/llm-config/set-global-default`,
+        {},
+        {
+          params: { business_unit: selectedBusinessUnit },
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      setTestResult({
+        success: true,
+        msg: `Global default saved: ${response.data.provider} / ${response.data.llm_model}. New business units inherit it unless they have their own override.`,
+      });
+      if (selectedBusinessUnit !== DEFAULT_PROVIDER_SCOPE) {
+        await fetchLlmConfig(selectedProvider, false);
+      }
+    } catch (error: any) {
+      console.error('Failed to set global provider default:', error);
+      setTestResult({
+        success: false,
+        msg: error.response?.data?.detail || 'Could not set the global provider default.',
+      });
+    } finally {
+      setConfigSaving(false);
+    }
+  };
+
+  const handleUseGlobalDefault = async () => {
+    if (!window.confirm(
+      `Deactivate the local ${selectedBusinessUnit} override and inherit the shared Admin default? The saved local keys will be kept but inactive.`
+    )) return;
+
+    setConfigSaving(true);
+    setTestResult(null);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      const response = await axios.post(
+        `${API_BASE_URL}/admin/llm-config/use-global-default`,
+        {},
+        {
+          params: { business_unit: selectedBusinessUnit },
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      await fetchLlmConfig(selectedProvider, true);
+      setApiKey('');
+      setTestResult({
+        success: true,
+        msg: `${selectedBusinessUnit} now inherits ${response.data.provider} / ${response.data.llm_model} from the shared Admin default. Saved local keys were retained.`,
+      });
+    } catch (error: any) {
+      console.error('Failed to activate shared provider default:', error);
+      setTestResult({
+        success: false,
+        msg: error.response?.data?.detail || 'Could not switch this business unit to the shared Admin default.',
+      });
+    } finally {
+      setConfigSaving(false);
+    }
+  };
+
   const handleUseGcpDefault = async () => {
     if (!window.confirm(
       `Use the Cloud Run Gemini default for ${selectedBusinessUnit}? Saved provider keys will be kept but made inactive.`
@@ -308,8 +393,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
   };
 
   useEffect(() => {
-    void fetchLlmConfig();
-  }, [fetchLlmConfig]);
+    void fetchLlmConfig(selectedProvider, true);
+    // Business-unit changes should select the effective provider reported by the backend.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedBusinessUnit]);
+
+  useEffect(() => {
+    void fetchLlmConfig(selectedProvider, false);
+  }, [selectedProvider, fetchLlmConfig]);
 
   const handleSaveLlmConfig = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -329,10 +420,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
 
       // Refresh the active provider chips/model from the server before
       // claiming that this provider is now active.
-      await fetchLlmConfig(selectedProvider);
-      setActiveConfigSource('admin_override');
+      await fetchLlmConfig(selectedProvider, false);
+      setActiveConfigSource(selectedBusinessUnit === DEFAULT_PROVIDER_SCOPE ? 'global_default' : 'admin_override');
       setApiKey('');
-      alert(`Saved and activated ${selectedProvider} / ${selectedLlm} for ${selectedBusinessUnit}.`);
+      alert(selectedBusinessUnit === DEFAULT_PROVIDER_SCOPE
+        ? `Saved ${selectedProvider} / ${selectedLlm} as the default for all business units without an override.`
+        : `Saved and activated ${selectedProvider} / ${selectedLlm} for ${selectedBusinessUnit}.`);
     } catch (err: any) {
       console.error('Failed to save LLM config:', err);
       alert(err.response?.data?.detail || 'Failed to update LLM configuration.');
@@ -807,7 +900,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
                 <Cpu className="w-5 h-5 text-[#00A3E0]" /> LLM Provider & Key Management
               </h2>
               <p className="text-xs text-slate-400 mt-1">
-                Configure the active extraction provider and a separate encrypted key for each business unit.
+                Configure one shared default provider and optional business-unit overrides. New business units inherit the shared default automatically.
               </p>
             </div>
             
@@ -829,8 +922,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
               <li><span className="font-bold text-white">3.</span> Save to activate the provider for the selected unit.</li>
             </ol>
             <p className="text-[11px] leading-relaxed text-slate-400">
-              At most one provider is active per business unit. Other saved providers stay available but inactive, and other units are unchanged.
-              Keys are encrypted at rest and their values are never displayed after saving.
+              Set a provider under “All Business Units (default)” once, then override individual business units only when needed. Unit-specific overrides always take precedence. Keys are encrypted at rest and never displayed after saving.
             </p>
           </section>
 
@@ -846,7 +938,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
                   onChange={(event) => setSelectedBusinessUnit(event.target.value)}
                   className="w-full bg-[#001021] border border-[#002B49] rounded-xl p-3 text-sm text-white focus:border-[#00A3E0] outline-none"
                 >
-                  {businessUnits.map((unit) => <option key={unit} value={unit}>{unit}</option>)}
+                  <option value={DEFAULT_PROVIDER_SCOPE}>All Business Units (default)</option>
+                  {businessUnits.filter((unit) => unit !== DEFAULT_PROVIDER_SCOPE).map((unit) => <option key={unit} value={unit}>{unit}</option>)}
                 </select>
               </div>
               <div className="space-y-2">
@@ -873,6 +966,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
             </div>
 
             <div className="flex flex-wrap gap-2">
+              {activeConfigSource === 'global_default' && (
+                <span className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 text-[10px] font-bold uppercase text-sky-300">
+                  Shared Admin default active
+                </span>
+              )}
               {activeConfigSource === 'gcp_default' && (
                 <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-bold uppercase text-emerald-300">
                   Google Gemini: GCP default active
@@ -892,12 +990,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
               ))}
             </div>
             <p className="text-[11px] text-slate-500">
-              {activeConfigSource === 'gcp_default'
-                ? 'Uploads for this business unit use the Cloud Run GEMINI_API_KEY with the GCP default Gemini model.'
-                : activeConfigSource === 'admin_override'
-                  ? 'The active saved provider override is used for uploads. Saving another provider switches the unit to that provider and its newest saved key/model.'
-                  : 'No provider override is active. The Cloud Run Gemini default is used when its Secret Manager key is available.'}
-              {' '}Saved providers remain inactive until explicitly saved as active.
+              {selectedBusinessUnit === DEFAULT_PROVIDER_SCOPE
+                ? 'This provider is inherited by every business unit that does not have its own active override.'
+                : activeConfigSource === 'global_default'
+                  ? 'This business unit inherits the shared Admin default. Saving a local provider creates an override for this unit only.'
+                  : activeConfigSource === 'gcp_default'
+                    ? 'The Cloud Run Gemini secret was explicitly enabled for this business unit.'
+                    : activeConfigSource === 'admin_override'
+                      ? 'This business unit uses its own Admin-saved provider override.'
+                      : 'No provider is configured. Save a shared default or a provider override before uploading documents.'}
+              {' '}Unit-specific overrides take precedence over the shared default.
             </p>
             <div className="space-y-2">
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
@@ -942,12 +1044,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
             )}
 
             {/* Action Buttons */}
-            <div className="flex gap-4 pt-2">
+            <div className="flex flex-wrap gap-4 pt-2">
+              <button
+                type="button"
+                onClick={handleUseGlobalDefault}
+                disabled={configSaving || !globalDefaultConfigured || selectedBusinessUnit === DEFAULT_PROVIDER_SCOPE || activeConfigSource === 'global_default'}
+                title={globalDefaultConfigured ? 'Deactivate this unit override and inherit the shared Admin provider' : 'Save a provider under All Business Units (default) first'}
+                className="flex-1 border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 font-bold py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider cursor-pointer disabled:opacity-40"
+              >
+                Use Shared Default
+              </button>
+
               <button
                 type="button"
                 onClick={handleUseGcpDefault}
-                disabled={configSaving || !gcpDefaultConfigured}
-                title={gcpDefaultConfigured ? 'Deactivate saved overrides and use the Cloud Run Gemini key' : 'Cloud Run GEMINI_API_KEY is not available'}
+                disabled={configSaving || !gcpDefaultConfigured || selectedBusinessUnit === DEFAULT_PROVIDER_SCOPE || providerConfigs.length === 0}
+                title={gcpDefaultConfigured ? 'Use the Cloud Run Gemini key for a unit that has saved provider settings' : 'Cloud Run GEMINI_API_KEY is not available'}
                 className="flex-1 border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 font-bold py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider cursor-pointer disabled:opacity-40"
               >
                 Use GCP Default

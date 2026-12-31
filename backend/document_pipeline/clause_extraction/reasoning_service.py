@@ -45,11 +45,15 @@ def sanitize_provider_error(exc: Exception, api_key: str = "") -> str:
     if api_key:
         detail = detail.replace(api_key, "[REDACTED]")
     detail = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[REDACTED]", detail)
+    detail = re.sub(r"(?i)nvapi-[A-Za-z0-9_-]{12,}", "[REDACTED]", detail)
+    detail = re.sub(r"(?i)gsk_[A-Za-z0-9_-]{12,}", "[REDACTED]", detail)
+    detail = re.sub(r"(?i)sk-[A-Za-z0-9_-]{20,}", "[REDACTED]", detail)
     detail = re.sub(
-        r"(?i)(api[_ -]?key|authorization)\s*[:=]\s*[^\s,;]+",
+        r"(?i)(api[_ -]?key|authorization|access[_ -]?token|refresh[_ -]?token|secret|password)\s*[:=]\s*[^\s,;]+",
         r"\1=[REDACTED]",
         detail,
     )
+    detail = re.sub(r"(?i)bearer\s+[A-Za-z0-9._~-]{16,}", "Bearer [REDACTED]", detail)
     detail = " ".join(detail.split())
     return detail[:360] or type(exc).__name__
 

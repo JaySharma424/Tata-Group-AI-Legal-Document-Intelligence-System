@@ -46,12 +46,19 @@ repository or command history:
 * `DATABASE_URL` — already present in the project at the last name-only check;
   verify that it points to the intended PostgreSQL database.
 * `JWT_SECRET` — required for signing and verifying authentication tokens.
-* `GEMINI_API_KEY` — the Cloud Run default reasoning key when no business-unit provider override is active, and the dedicated Gemini embedding key in all configurations. The GitHub Actions workflow sets `GEMINI_EMBEDDING_PROVIDER=api_key` and attaches the latest Secret Manager version. When NVIDIA is active in Admin, NVIDIA handles clause reasoning and risk classification while this GCP Gemini key remains dedicated to embeddings. Do not copy the NVIDIA key into `GEMINI_API_KEY`.
-* `GEMINI_LLM_MODEL` — optional default model override; use `gemini-3.8-flash` unless a business-unit provider has its own model saved in the Admin portal.
+* `GEMINI_API_KEY` — optional explicit Gemini reasoning fallback. It is not used for embeddings after the MiniLM migration. When NVIDIA is saved as the Admin global default or a business-unit override, NVIDIA handles clause reasoning and risk classification.
+* `GEMINI_LLM_MODEL` — optional model used only when an administrator explicitly activates the GCP Gemini default for a business unit. New business units do not silently fall back to Gemini.
 * `LLM_CONFIG_ENCRYPTION_KEY` — recommended dedicated secret for encrypting
-  business-unit provider keys stored in PostgreSQL. If omitted, the backend
-  derives an encryption key from `JWT_SECRET`; keep that secret stable while
-  encrypted provider keys exist.
+  business-unit provider keys and the Admin global default stored in PostgreSQL.
+  If omitted, the backend derives an encryption key from `JWT_SECRET`; keep that
+  secret stable while encrypted provider keys exist.
+* `QDRANT_URL` and `QDRANT_API_KEY` — required for managed vector search and the
+  one-off MiniLM policy reindex job.
+
+The backend uses the local `sentence-transformers/all-MiniLM-L6-v2` model for
+embeddings (384 dimensions, CPU inference). The Docker build downloads the model
+into the image cache so Cloud Run does not download weights at runtime. No
+Gemini embedding key or Vertex AI embedding permission is needed.
 
 `NVIDIA_API_KEY` is optional. For hosted vector search, set `QDRANT_URL` and
 `QDRANT_API_KEY` in Secret Manager. Create a dedicated runtime identity and
@@ -73,15 +80,16 @@ contains URL-reserved characters, URL-encode them in `DATABASE_URL`.
 
 For GitHub Actions deployments, grant the deployer service account
 `tata-ai-deployer@$PROJECT_ID.iam.gserviceaccount.com` the **Secret Manager Viewer**
-role (`roles/secretmanager.viewer`) on the `GEMINI_API_KEY` secret so it can
-inspect secret metadata during deployment. The Cloud Run runtime service account
+role (`roles/secretmanager.viewer`) on `DATABASE_URL`, `QDRANT_URL`,
+`QDRANT_API_KEY`, and `GEMINI_API_KEY` so it can inspect the references used by
+the backend deployment and Qdrant reindex job. The Cloud Run runtime service account
 above separately needs **Secret Manager Secret Accessor**
 (`roles/secretmanager.secretAccessor`) on the same secret to read its value at
 runtime. Do not grant the deployer account Secret Accessor merely to deploy.
 
-In Google Cloud Console, open **Secret Manager → GEMINI_API_KEY → Permissions** and add:
-- `tata-ai-deployer@$PROJECT_ID.iam.gserviceaccount.com` as **Secret Manager Viewer**.
-- `tata-ai-cloudrun@$PROJECT_ID.iam.gserviceaccount.com` as **Secret Manager Secret Accessor**.
+In Google Cloud Console, open **Secret Manager → each required secret → Permissions** and add:
+- `tata-ai-deployer@$PROJECT_ID.iam.gserviceaccount.com` as **Secret Manager Viewer** on `DATABASE_URL`, `QDRANT_URL`, `QDRANT_API_KEY`, and `GEMINI_API_KEY`.
+- `tata-ai-cloudrun@$PROJECT_ID.iam.gserviceaccount.com` as **Secret Manager Secret Accessor** on `DATABASE_URL`, `QDRANT_URL`, and `QDRANT_API_KEY` (and other secrets the service uses).
 
 The deployment workflow only checks metadata access; it does not attempt to
 change Secret Manager IAM policies itself.
@@ -164,20 +172,33 @@ the Admin portal. The owner chooses each account's role during approval,
 including whether to grant administrator privileges. Existing database users
 are migrated as approved to preserve their current access.
 
-Administrators configure one or more provider keys per business unit in the
-Admin portal. Keys are encrypted before storage; saving a provider activates it
-for that business unit and its saved model/key become the effective override. If
-no provider override is active, the backend uses the Cloud Run `GEMINI_API_KEY`
-and `GEMINI_LLM_MODEL` defaults. The Admin portal also provides a “Use GCP
-Default” action that deactivates overrides without deleting their saved keys.
+Administrators can save one provider under **All Business Units (default)** in the
+Admin portal. New business units inherit this encrypted default automatically.
+A business unit can still have its own active override, which always takes
+precedence. The “Make Global Default” action copies an already saved active
+provider/key to the shared scope without revealing or re-entering the key. The
+“Use GCP Default” action remains available for a specific unit and does not
+remove its saved provider keys. A new business unit with no active local or
+shared Admin provider stays unconfigured instead of accidentally invoking a
+Gemini model that may be returning 503.
 Uploads are restricted to the signed-in user's business unit.
 
 ### 2a. Seed and verify Qdrant
 
-The application reads the existing PostgreSQL policy rows and the checked-in
-approved policy files, then idempotently upserts them into
-`tata_legal_knowledge_v4`. Run the sync as a Cloud Run Job using the same image,
-database connection, service account, and secrets as the backend:
+The application uses a versioned collection named
+`tata_legal_knowledge_v5_minilm_l6_v2` with 384-dimensional normalized
+`all-MiniLM-L6-v2` vectors. Context-aware chunking keeps section headings,
+page ranges and overlapping text windows; retrieval combines Qdrant semantic
+results with BM25 keyword scores and reciprocal-rank fusion.
+
+After deploying the backend, GitHub Actions automatically deploys and executes
+the `tata-ai-qdrant-sync` Cloud Run Job. The job loads all current PostgreSQL
+knowledge-base policies and checked-in approved policy files, creates the new
+384D collection and idempotently upserts every record. The existing
+`tata_legal_knowledge_v4` collection is left untouched for rollback. No Gemini
+embedding requests are made during this reindex.
+
+To re-run the same sync manually:
 
 ```powershell
 $SYNC_JOB = "tata-ai-qdrant-sync"
@@ -194,7 +215,7 @@ gcloud run services update tata-ai-backend --region $REGION `
   --update-secrets "QDRANT_URL=QDRANT_URL:latest,QDRANT_API_KEY=QDRANT_API_KEY:latest"
 ```
 
-The job reports record and point counts only. Check the Cloud Run job execution
+The job reports source records, upserted points, embedding model and vector dimension. Check the Cloud Run job execution
 and the authenticated `/api/v1/monitoring/telemetry` response for Qdrant
 connection status and point count. Re-run the job after approved policy changes.
 The LangGraph dashboard uses sanitized node names, status, duration, and item

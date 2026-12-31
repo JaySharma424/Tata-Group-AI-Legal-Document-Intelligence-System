@@ -9,6 +9,7 @@ from backend.database import SessionLocal, engine
 from backend.models import BusinessUnitLLMConfigModel, SystemConfigModel
 
 SUPPORTED_LLM_PROVIDERS = {"nvidia", "gemini", "openai", "claude"}
+DEFAULT_PROVIDER_SCOPE = "__default__"
 
 
 def _business_unit_filter(business_unit: str):
@@ -236,6 +237,69 @@ def use_gcp_default_for_business_unit(business_unit: str) -> dict:
         db.close()
 
 
+def use_global_default_for_business_unit(business_unit: str) -> dict:
+    """Disable local overrides for a unit so it inherits the shared Admin default."""
+    business_unit = (business_unit or "").strip()
+    if not business_unit or business_unit.casefold() == DEFAULT_PROVIDER_SCOPE:
+        raise ValueError("Choose a specific business unit to inherit the shared default.")
+
+    ensure_business_unit_llm_config_table()
+    db = SessionLocal()
+    try:
+        global_default = (
+            db.query(BusinessUnitLLMConfigModel)
+            .filter(
+                _business_unit_filter(DEFAULT_PROVIDER_SCOPE),
+                BusinessUnitLLMConfigModel.is_active.is_(True),
+            )
+            .order_by(
+                BusinessUnitLLMConfigModel.updated_at.desc(),
+                BusinessUnitLLMConfigModel.id.desc(),
+            )
+            .first()
+        )
+        if not global_default:
+            raise ValueError("No shared Admin provider default is configured yet.")
+
+        rows = (
+            db.query(BusinessUnitLLMConfigModel)
+            .filter(_business_unit_filter(business_unit))
+            .all()
+        )
+        active_override_count = sum(1 for row in rows if row.is_active)
+        for row in rows:
+            row.is_active = False
+        db.commit()
+        return {
+            "business_unit": business_unit,
+            "provider": global_default.provider,
+            "llm_model": global_default.llm_model,
+            "is_configured": bool(global_default.api_key_encrypted),
+            "config_source": "global_default",
+            "disabled_overrides": active_override_count,
+        }
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def set_global_default_from_business_unit(business_unit: str) -> dict:
+    """Copy a configured active business-unit provider into the shared Admin default."""
+    source = get_llm_config(business_unit)
+    if source.get("config_source") != "admin_override":
+        raise ValueError(
+            "Select a business unit with an active Admin-saved provider before setting the global default."
+        )
+    return update_business_unit_llm_config(
+        DEFAULT_PROVIDER_SCOPE,
+        source["provider"],
+        source["llm_model"],
+        source["api_key"],
+    )
+
+
 def create_chat_model(provider: str, model: str, api_key: str, *, temperature: float = 0):
     normalized_provider = provider.strip().lower()
     if normalized_provider == "nvidia":
@@ -266,71 +330,124 @@ def ensure_system_config_table():
 
 def get_llm_config(business_unit: str | None = None):
     """
-    Returns the active provider for a business unit, or the legacy system config
-    for existing non-extraction features that have not yet been business-unit scoped.
+    Resolve a business-unit override first, then the Admin-managed global default.
+    The Cloud Run Gemini secret is only an explicit fallback for a business unit
+    whose saved provider rows have all been deactivated by the Admin action.
+    A brand-new business unit never silently inherits an unavailable Gemini model.
     """
     if business_unit:
         ensure_business_unit_llm_config_table()
+        normalized_unit = (business_unit or "").strip()
         db = SessionLocal()
         try:
             config = (
                 db.query(BusinessUnitLLMConfigModel)
                 .filter(
-                    _business_unit_filter(business_unit),
+                    _business_unit_filter(normalized_unit),
                     BusinessUnitLLMConfigModel.is_active.is_(True),
                 )
-                .order_by(BusinessUnitLLMConfigModel.updated_at.desc(), BusinessUnitLLMConfigModel.id.desc())
+                .order_by(
+                    BusinessUnitLLMConfigModel.updated_at.desc(),
+                    BusinessUnitLLMConfigModel.id.desc(),
+                )
                 .first()
             )
-            if not config:
-                default_config = get_gcp_default_llm_config()
+            if config:
                 return {
-                    "business_unit": business_unit,
-                    **default_config,
-                    "is_configured": bool(default_config["is_configured"]),
+                    "business_unit": normalized_unit,
+                    "provider": config.provider,
+                    "llm_model": (
+                        resolve_gemini_model(config.llm_model)
+                        if config.provider == "gemini"
+                        else config.llm_model
+                    ),
+                    "api_key": decrypt_api_key(config.api_key_encrypted),
+                    "is_configured": bool(config.api_key_encrypted),
+                    "config_source": (
+                        "global_default"
+                        if normalized_unit.casefold() == DEFAULT_PROVIDER_SCOPE
+                        else "admin_override"
+                    ),
                 }
+
+            if normalized_unit.casefold() != DEFAULT_PROVIDER_SCOPE:
+                default_config = (
+                    db.query(BusinessUnitLLMConfigModel)
+                    .filter(
+                        _business_unit_filter(DEFAULT_PROVIDER_SCOPE),
+                        BusinessUnitLLMConfigModel.is_active.is_(True),
+                    )
+                    .order_by(
+                        BusinessUnitLLMConfigModel.updated_at.desc(),
+                        BusinessUnitLLMConfigModel.id.desc(),
+                    )
+                    .first()
+                )
+                if default_config:
+                    return {
+                        "business_unit": normalized_unit,
+                        "provider": default_config.provider,
+                        "llm_model": (
+                            resolve_gemini_model(default_config.llm_model)
+                            if default_config.provider == "gemini"
+                            else default_config.llm_model
+                        ),
+                        "api_key": decrypt_api_key(default_config.api_key_encrypted),
+                        "is_configured": bool(default_config.api_key_encrypted),
+                        "config_source": "global_default",
+                        "inherited_from": DEFAULT_PROVIDER_SCOPE,
+                    }
+
+                # Preserve the explicit per-business-unit "Use GCP Default"
+                # action, but do not apply Gemini 3.8 to a new BU implicitly.
+                saved_rows = (
+                    db.query(BusinessUnitLLMConfigModel)
+                    .filter(_business_unit_filter(normalized_unit))
+                    .all()
+                )
+                if saved_rows:
+                    default_config = get_gcp_default_llm_config()
+                    if default_config["is_configured"]:
+                        return {
+                            "business_unit": normalized_unit,
+                            **default_config,
+                            "config_source": "gcp_default",
+                            "is_configured": True,
+                        }
+
             return {
-                "business_unit": config.business_unit,
-                "provider": config.provider,
-                "llm_model": (
-                    resolve_gemini_model(config.llm_model)
-                    if config.provider == "gemini"
-                    else config.llm_model
-                ),
-                "api_key": decrypt_api_key(config.api_key_encrypted),
-                "is_configured": bool(config.api_key_encrypted),
+                "business_unit": normalized_unit,
+                "provider": "",
+                "llm_model": "",
+                "api_key": "",
+                "is_configured": False,
+                "is_active": False,
+                "config_source": "unconfigured",
             }
         finally:
             db.close()
 
     db = SessionLocal()
     try:
-        # Ensure table exists before querying
         ensure_system_config_table()
-
         config = db.query(SystemConfigModel).filter(SystemConfigModel.config_key == "default").first()
         if config:
             return {
                 "llm_model": config.llm_model,
                 "embedding_model": config.embedding_model,
-                "api_key": config.api_key  # 🚀 Removed os.getenv fallback completely
+                "api_key": config.api_key,
             }
-
-        # Fallback if DB is completely empty (System stays offline without a key)
         return {
-            "llm_model": "gemini-3.5-flash",
-            "embedding_model": "gemini-embedding-001",
-            "api_key": "" # 🚀 Blank by default until Admin configures it
+            "llm_model": "",
+            "embedding_model": "",
+            "api_key": "",
         }
-    except Exception as e:
-        print(f"Database Config Read Error: {e}")
-        return {
-            "llm_model": "gemini-3.5-flash",
-            "embedding_model": "gemini-embedding-001",
-            "api_key": ""
-        }
+    except Exception as exc:
+        print(f"Database Config Read Error: {type(exc).__name__}")
+        return {"llm_model": "", "embedding_model": "", "api_key": ""}
     finally:
         db.close()
+
 
 def update_llm_config(new_key: str = None, llm_model: str = None, embedding_model: str = None):
     """Updates runtime configuration and permanently persists to PostgreSQL ONLY."""
