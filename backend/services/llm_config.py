@@ -237,6 +237,53 @@ def use_gcp_default_for_business_unit(business_unit: str) -> dict:
         db.close()
 
 
+def use_global_default_for_business_unit(business_unit: str) -> dict:
+    """Disable local overrides for a unit so it inherits the shared Admin default."""
+    business_unit = (business_unit or "").strip()
+    if not business_unit or business_unit.casefold() == DEFAULT_PROVIDER_SCOPE:
+        raise ValueError("Choose a specific business unit to inherit the shared default.")
+
+    ensure_business_unit_llm_config_table()
+    db = SessionLocal()
+    try:
+        global_default = (
+            db.query(BusinessUnitLLMConfigModel)
+            .filter(
+                _business_unit_filter(DEFAULT_PROVIDER_SCOPE),
+                BusinessUnitLLMConfigModel.is_active.is_(True),
+            )
+            .order_by(
+                BusinessUnitLLMConfigModel.updated_at.desc(),
+                BusinessUnitLLMConfigModel.id.desc(),
+            )
+            .first()
+        )
+        if not global_default:
+            raise ValueError("No shared Admin provider default is configured yet.")
+
+        rows = (
+            db.query(BusinessUnitLLMConfigModel)
+            .filter(_business_unit_filter(business_unit))
+            .all()
+        )
+        for row in rows:
+            row.is_active = False
+        db.commit()
+        return {
+            "business_unit": business_unit,
+            "provider": global_default.provider,
+            "llm_model": global_default.llm_model,
+            "is_configured": bool(global_default.api_key_encrypted),
+            "config_source": "global_default",
+            "disabled_overrides": sum(1 for row in rows if row.is_active is False),
+        }
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
 def set_global_default_from_business_unit(business_unit: str) -> dict:
     """Copy a configured active business-unit provider into the shared Admin default."""
     source = get_llm_config(business_unit)
