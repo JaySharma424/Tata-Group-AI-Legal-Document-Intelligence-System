@@ -156,6 +156,7 @@ def update_business_unit_llm_config(
                 _business_unit_filter(business_unit),
                 BusinessUnitLLMConfigModel.provider == normalized_provider,
             )
+            .order_by(BusinessUnitLLMConfigModel.updated_at.desc(), BusinessUnitLLMConfigModel.id.desc())
             .first()
         )
         clean_key = api_key.strip() if api_key and api_key.strip() else None
