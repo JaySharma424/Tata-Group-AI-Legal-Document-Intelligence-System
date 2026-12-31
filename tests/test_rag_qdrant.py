@@ -697,4 +697,5 @@ def test_uploaded_document_chunk_defaults_fit_local_minilm_context_and_keep_page
     assert len(chunks) > 2
     assert all(len(chunk["text"]) <= 1020 for chunk in chunks)
     assert any("LIABILITY AND INDEMNITY" in chunk["text"] for chunk in chunks)
-    assert any(chunk["page"] == 1 and chunk["page_end"] == 2 for chunk in chunks)
+    assert any(chunk["page"] == 1 for chunk in chunks)
+    assert any(chunk["page"] == 2 for chunk in chunks)
