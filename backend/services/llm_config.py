@@ -92,7 +92,7 @@ def get_business_unit_llm_configs(business_unit: str) -> list[dict]:
         rows = (
             db.query(BusinessUnitLLMConfigModel)
             .filter(_business_unit_filter(business_unit))
-            .order_by(BusinessUnitLLMConfigModel.provider.asc())
+            .order_by(BusinessUnitLLMConfigModel.updated_at.desc(), BusinessUnitLLMConfigModel.id.desc())
             .all()
         )
         return [
@@ -118,6 +118,7 @@ def get_business_unit_provider_config(business_unit: str, provider: str) -> dict
                 _business_unit_filter(business_unit),
                 BusinessUnitLLMConfigModel.provider == provider,
             )
+            .order_by(BusinessUnitLLMConfigModel.updated_at.desc(), BusinessUnitLLMConfigModel.id.desc())
             .first()
         )
         if not row:
@@ -277,6 +278,7 @@ def get_llm_config(business_unit: str | None = None):
                     _business_unit_filter(business_unit),
                     BusinessUnitLLMConfigModel.is_active.is_(True),
                 )
+                .order_by(BusinessUnitLLMConfigModel.updated_at.desc(), BusinessUnitLLMConfigModel.id.desc())
                 .first()
             )
             if not config:
