@@ -611,3 +611,38 @@ def test_pipeline_diagnostics_redact_nvidia_provider_tokens():
 def test_minilm_collection_default_is_a_new_384_dimension_version():
     assert DEFAULT_QDRANT_COLLECTION == "tata_legal_knowledge_v5_minilm_l6_v2"
     assert RAGKnowledgeService.__init__.__code__ is not None
+
+
+
+def test_unconfigured_new_business_unit_upload_is_blocked_with_admin_guidance(monkeypatch):
+    monkeypatch.setattr(documents_api, "get_llm_config", lambda _business_unit: {
+        "provider": "",
+        "llm_model": "",
+        "api_key": "",
+        "is_configured": False,
+        "config_source": "unconfigured",
+    })
+
+    class BackgroundTasks:
+        def add_task(self, *_args, **_kwargs):
+            raise AssertionError("A document must not be queued without an active provider.")
+
+    user = SimpleNamespace(
+        email="new.procurement@example.com",
+        role="Procurement Specialist",
+        business_unit="Procurement",
+    )
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(documents_api.upload_document(
+            background_tasks=BackgroundTasks(),
+            file=UploadFile(filename="new-vendor-agreement.txt", file=io.BytesIO(b"Vendor terms")),
+            business_unit="Procurement",
+            document_category="Vendor Agreement",
+            confidentiality_level="Confidential",
+            review_priority="High",
+            current_user=user,
+            db=object(),
+        ))
+
+    assert error.value.status_code == 503
+    assert "All Business Units (default)" in error.value.detail
