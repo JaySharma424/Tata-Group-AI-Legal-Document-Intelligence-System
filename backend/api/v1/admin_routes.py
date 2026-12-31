@@ -9,7 +9,10 @@ from backend.api.v1.admin_auth import check_is_admin, is_owner_admin_email
 from backend.api.v1.auth import get_current_user, normalize_business_unit
 from backend.database import get_db
 from backend.models import UserModel
-from backend.document_pipeline.clause_extraction.reasoning_service import sanitize_provider_error
+from backend.document_pipeline.clause_extraction.reasoning_service import (
+    _extract_text_content,
+    sanitize_provider_error,
+)
 from backend.services.llm_config import (
     DEFAULT_PROVIDER_SCOPE,
     create_chat_model,
@@ -275,21 +278,13 @@ def _test_dynamic_llm_connection(provider: str, model_name: str, api_key: str) -
             api_key,
             max_completion_tokens=64,
         )
-        schema = {
-            "title": "NvidiaConnectionTest",
-            "type": "object",
-            "properties": {
-                "status": {"type": "string", "enum": ["OK"]},
-            },
-            "required": ["status"],
-            "additionalProperties": False,
-        }
-        response = model.with_structured_output(schema).invoke(
-            "Return the JSON object required by the schema with status set to OK."
+        response = model.invoke(
+            "Connection test. Reply with exactly the uppercase token OK and no other text."
         )
-        if not isinstance(response, dict) or response.get("status") != "OK":
+        output = _extract_text_content(getattr(response, "content", response)).strip()
+        if output.upper() != "OK":
             raise ValueError(
-                "The NVIDIA model answered but did not pass the required structured-output test."
+                "The NVIDIA model responded, but the plain chat-completion check did not return OK."
             )
         return
 
