@@ -776,12 +776,11 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
         }])
 
     class FakeReasoningModel:
-        def with_structured_output(self, schema):
-            reasoning_call["structured_schema"] = schema
-            return self
-
-        def invoke(self, _prompt):
-            return {"analyses": json.loads(FakeReasoningResponse.content)}
+        def invoke(self, prompt):
+            reasoning_call["prompt"] = prompt
+            return SimpleNamespace(content=json.dumps({
+                "analyses": json.loads(FakeReasoningResponse.content)
+            }))
 
     def fake_create_chat_model(provider, model, api_key, **kwargs):
         reasoning_call.update({
@@ -877,7 +876,7 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
     assert reasoning_call["model"] == "nvidia/nemotron-test"
     assert reasoning_call["api_key"] == api_key
     assert reasoning_call["max_completion_tokens"] == 6144
-    assert reasoning_call["structured_schema"]["required"] == ["analyses"]
+    assert "Return exactly one JSON object" in reasoning_call["prompt"]
 
     class BackgroundTasks:
         def __init__(self):
@@ -1193,17 +1192,13 @@ def test_nvidia_chat_client_uses_extended_transport_timeout(monkeypatch):
 
 
 
-def test_nvidia_admin_connection_test_requires_structured_output(monkeypatch):
+def test_nvidia_admin_connection_test_uses_plain_chat_completion(monkeypatch):
     captured = {}
 
-    class StructuredRunnable:
-        def invoke(self, _prompt):
-            return {"status": "OK"}
-
     class FakeNvidiaModel:
-        def with_structured_output(self, schema):
-            captured["schema"] = schema
-            return StructuredRunnable()
+        def invoke(self, prompt):
+            captured["prompt"] = prompt
+            return SimpleNamespace(content="OK")
 
     def fake_create_chat_model(provider, model, api_key, **kwargs):
         captured.update({
@@ -1217,11 +1212,11 @@ def test_nvidia_admin_connection_test_requires_structured_output(monkeypatch):
     monkeypatch.setattr(admin_routes, "create_chat_model", fake_create_chat_model)
 
     admin_routes._test_dynamic_llm_connection(
-        "nvidia", "nvidia/structured-test-model", "test-key"
+        "nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", "test-key"
     )
 
     assert captured["provider"] == "nvidia"
-    assert captured["model"] == "nvidia/structured-test-model"
+    assert captured["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
     assert captured["api_key"] == "test-key"
     assert captured["max_completion_tokens"] == 64
-    assert captured["schema"]["required"] == ["status"]
+    assert "exactly the uppercase token OK" in captured["prompt"]
