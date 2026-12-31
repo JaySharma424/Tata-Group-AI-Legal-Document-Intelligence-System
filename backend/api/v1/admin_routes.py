@@ -18,6 +18,7 @@ from backend.services.llm_config import (
     get_gcp_default_llm_config,
     use_gcp_default_for_business_unit,
     set_global_default_from_business_unit,
+    use_global_default_for_business_unit,
     get_llm_config,
     update_business_unit_llm_config,
 )
@@ -161,6 +162,11 @@ async def get_config(business_unit: str = Query(min_length=1, max_length=100)):
     providers = get_business_unit_llm_configs(selected_business_unit)
     effective_config = get_llm_config(selected_business_unit)
     default_config = get_gcp_default_llm_config()
+    global_default = (
+        get_llm_config(DEFAULT_PROVIDER_SCOPE)
+        if selected_business_unit != DEFAULT_PROVIDER_SCOPE
+        else effective_config
+    )
     return {
         "status": "success",
         "business_unit": selected_business_unit,
@@ -170,6 +176,8 @@ async def get_config(business_unit: str = Query(min_length=1, max_length=100)):
         "config_source": effective_config.get("config_source", "unconfigured"),
         "inherited_from": effective_config.get("inherited_from"),
         "gcp_default_available": bool(default_config["is_configured"]),
+        "global_default_available": bool(global_default.get("is_configured")),
+        "global_default_provider": global_default.get("provider", ""),
         "providers": providers,
     }
 
@@ -218,6 +226,24 @@ async def set_global_default(business_unit: str = Query(min_length=1, max_length
         "llm_model": result["llm_model"],
         "is_configured": result["is_configured"],
         "is_active": result["is_active"],
+    }
+
+
+@router.post("/admin/llm-config/use-global-default")
+async def activate_global_default(business_unit: str = Query(min_length=1, max_length=100)):
+    selected_business_unit = normalize_provider_scope(business_unit)
+    if selected_business_unit == DEFAULT_PROVIDER_SCOPE:
+        raise HTTPException(status_code=400, detail="The shared default scope is already the default.")
+    try:
+        result = use_global_default_for_business_unit(selected_business_unit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="The shared provider key could not be decrypted.") from exc
+    return {
+        "status": "success",
+        "message": "The business unit now inherits the shared Admin default. Its saved override keys were retained but deactivated.",
+        **result,
     }
 
 
