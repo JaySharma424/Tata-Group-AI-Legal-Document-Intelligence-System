@@ -814,6 +814,26 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
     }
     assert save_result["status"] == "success"
     assert default_result["status"] == "success"
+
+    # Simulate an old Procurement-specific Gemini override that was causing
+    # new uploads in that unit to call the overloaded Gemini 3.8 model.
+    llm_config.update_business_unit_llm_config(
+        "Procurement",
+        "gemini",
+        "gemini-3.8-flash",
+        "stale-procurement-gemini-key",
+    )
+    assert llm_config.get_llm_config("Procurement")["provider"] == "gemini"
+    inherit_result = asyncio.run(admin_routes.activate_global_default("Procurement"))
+    assert inherit_result["status"] == "success"
+    with llm_config.SessionLocal() as db:
+        procurement_gemini = db.query(BusinessUnitLLMConfigModel).filter(
+            BusinessUnitLLMConfigModel.business_unit == "Procurement",
+            BusinessUnitLLMConfigModel.provider == "gemini",
+        ).one()
+        assert procurement_gemini.is_active is False
+        assert llm_config.decrypt_api_key(procurement_gemini.api_key_encrypted) == "stale-procurement-gemini-key"
+
     effective = llm_config.get_llm_config("Procurement")
     assert effective["provider"] == "nvidia"
     assert effective["llm_model"] == "nvidia/nemotron-test"
