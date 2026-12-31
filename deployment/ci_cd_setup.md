@@ -12,7 +12,9 @@ identity provider condition. Its service account needs `roles/run.developer`,
 `roles/serviceusage.serviceUsageConsumer`, and `roles/artifactregistry.writer`
 (scope the registry role to the image repository), plus
 `roles/iam.serviceAccountUser` on the backend runtime and frontend service
-accounts.
+accounts. It also needs `roles/secretmanager.viewer` on the `DATABASE_URL`,
+`QDRANT_URL`, `QDRANT_API_KEY`, and `GEMINI_API_KEY` secrets so the workflow can
+attach their references to Cloud Run and execute the Qdrant reindex job.
 
 Set these GitHub repository **Actions variables** (not secrets):
 
@@ -24,9 +26,12 @@ Set these GitHub repository **Actions variables** (not secrets):
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Full Workload Identity Provider resource name |
 | `GCP_DEPLOYER_SERVICE_ACCOUNT` | Email of the GitHub deployer service account |
 | `GCP_RUNTIME_SERVICE_ACCOUNT` | Email of the backend runtime service account |
-| `GCP_BACKEND_URL` | Backend Cloud Run URL, without a trailing slash |
-| `GOOGLE_CLIENT_ID` | Public OAuth web client ID used by the frontend build |
+| | `GOOGLE_CLIENT_ID` | Public OAuth web client ID used by the frontend build |
 
-The workflow updates only the backend's embedding-provider environment
-variables. Database and API credentials remain attached to Cloud Run through
-Secret Manager and are not copied into GitHub Actions.
+The workflow resolves the backend Cloud Run URL directly after deployment; no
+`GCP_BACKEND_URL` variable is required. The backend runtime service account must
+have `roles/secretmanager.secretAccessor` on `DATABASE_URL`, `QDRANT_URL`,
+`QDRANT_API_KEY`, and `GEMINI_API_KEY` (and `roles/cloudsql.client` if Cloud SQL
+is attached). The workflow deploys the local `all-MiniLM-L6-v2` embedding model,
+then executes `tata-ai-qdrant-sync` against the versioned 384D Qdrant collection.
+No API key value is stored in GitHub.
