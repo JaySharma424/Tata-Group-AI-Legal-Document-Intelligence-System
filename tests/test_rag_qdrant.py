@@ -112,11 +112,11 @@ def test_vertex_embedding_client_uses_project_identity(monkeypatch):
     client_options, client = service._create_embedding_client("ignored-api-key")
 
     assert client is expected_client
-    assert client_options == {
-        "vertexai": True,
-        "project": "legal-project",
-        "location": "us-central1",
-    }
+    assert client_options["vertexai"] is True
+    assert client_options["project"] == "legal-project"
+    assert client_options["location"] == "us-central1"
+    assert client_options["http_options"].timeout == 120_000
+    assert client_options["http_options"].retry_options.attempts == 1
 
 
 def test_lexical_fallback_retrieves_policy_without_qdrant(monkeypatch):
@@ -527,3 +527,60 @@ def test_pipeline_telemetry_aggregates_node_runs_and_failures():
         "failures": 1,
         "average_duration_ms": 24,
     }]
+
+
+
+def test_gemini_embedding_client_uses_dedicated_gcp_key_with_bounded_retries(monkeypatch):
+    service = object.__new__(RAGKnowledgeService)
+    captured = {}
+    expected_client = object()
+    monkeypatch.setenv("GEMINI_EMBEDDING_PROVIDER", "api_key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gcp-gemini-secret")
+    monkeypatch.setattr(
+        "backend.services.rag_service.genai.Client",
+        lambda **kwargs: captured.update(kwargs) or expected_client,
+    )
+
+    client = service._create_embedding_client("gcp-gemini-secret")
+
+    assert client is expected_client
+    assert captured["api_key"] == "gcp-gemini-secret"
+    assert captured["http_options"].timeout == 120_000
+    assert captured["http_options"].retry_options.attempts == 1
+
+
+def test_embedding_requests_do_not_add_a_second_retry_layer_by_default():
+    import inspect
+
+    assert inspect.signature(RAGKnowledgeService._get_embeddings).parameters["retries"].default == 1
+
+
+
+def test_clause_reasoning_uses_smaller_batches_to_bound_provider_latency():
+    class Normalizer:
+        def normalize_clauses(self, clauses):
+            return clauses
+
+    class Reasoner:
+        def __init__(self):
+            self.batch_sizes = []
+
+        def evaluate_risk_and_reasoning(self, clauses, **_kwargs):
+            self.batch_sizes.append(len(clauses))
+            return clauses
+
+    reasoner = Reasoner()
+    clauses = [
+        {"clause_type": f"Clause {index}", "extracted_text": f"Text {index}"}
+        for index in range(4)
+    ]
+    result = document_worker._evaluate_clauses_operation({
+        "enriched_candidates": clauses,
+        "normalization_service": Normalizer(),
+        "reasoning_service": reasoner,
+        "business_unit": "Enterprise Legal",
+        "user_role": "Admin",
+    })
+
+    assert len(result["final_clauses"]) == 4
+    assert reasoner.batch_sizes == [3, 1]

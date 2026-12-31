@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 import asyncio
+import sys
 
 import pytest
 from fastapi import HTTPException
@@ -420,6 +421,9 @@ def test_business_unit_config_does_not_fall_back_to_global_key(monkeypatch):
         def filter(self, *_conditions):
             return self
 
+        def order_by(self, *_columns):
+            return self
+
         def first(self):
             return None
 
@@ -689,6 +693,9 @@ def test_business_unit_config_uses_cloud_run_gemini_fallback_when_unconfigured(m
         def filter(self, *_conditions):
             return self
 
+        def order_by(self, *_columns):
+            return self
+
         def first(self):
             return None
 
@@ -936,3 +943,42 @@ def test_failed_clause_analysis_marks_document_for_manual_review():
     assert db.committed is True
     assert document.requires_manual_review is True
     assert document.review_priority == "HIGH"
+
+
+
+def test_active_provider_lookup_matches_legacy_business_unit_case_and_whitespace(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    BusinessUnitLLMConfigModel.__table__.create(bind=engine, checkfirst=True)
+    monkeypatch.setattr(llm_config, "engine", engine)
+    monkeypatch.setattr(llm_config, "SessionLocal", sessionmaker(bind=engine, autoflush=False))
+    monkeypatch.setenv("LLM_CONFIG_ENCRYPTION_KEY", "business-unit-normalization-secret")
+    try:
+        llm_config.update_business_unit_llm_config(
+            "Enterprise Legal", "nvidia", "nvidia/nemotron-test", "saved-nvidia-key"
+        )
+        effective = llm_config.get_llm_config("  enterprise legal  ")
+        assert effective["provider"] == "nvidia"
+        assert effective["llm_model"] == "nvidia/nemotron-test"
+        assert effective["api_key"] == "saved-nvidia-key"
+    finally:
+        engine.dispose()
+
+
+def test_nvidia_chat_client_uses_extended_transport_timeout(monkeypatch):
+    captured = {}
+    fake_module = SimpleNamespace(
+        ChatNVIDIA=lambda **kwargs: captured.update(kwargs) or object()
+    )
+    monkeypatch.setitem(sys.modules, "langchain_nvidia_ai_endpoints", fake_module)
+
+    llm_config.create_chat_model(
+        "nvidia", "nvidia/nemotron-test", "test-nvidia-key"
+    )
+
+    assert captured["model"] == "nvidia/nemotron-test"
+    assert captured["api_key"] == "test-nvidia-key"
+    assert captured["timeout"] == 180

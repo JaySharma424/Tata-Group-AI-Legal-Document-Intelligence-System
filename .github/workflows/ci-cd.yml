@@ -90,7 +90,7 @@ jobs:
             --project "$PROJECT_ID" \
             --service-account "$BACKEND_RUNTIME_SERVICE_ACCOUNT" \
             --allow-unauthenticated \
-            --update-env-vars "GEMINI_EMBEDDING_PROVIDER=vertexai,GEMINI_LLM_MODEL=gemini-3.8-flash,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION}${FRONTEND_ORIGIN:+,FRONTEND_ORIGIN=$FRONTEND_ORIGIN}" \
+            --update-env-vars "GEMINI_EMBEDDING_PROVIDER=api_key,GEMINI_LLM_MODEL=gemini-3.8-flash,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION}${FRONTEND_ORIGIN:+,FRONTEND_ORIGIN=$FRONTEND_ORIGIN}" \
             --update-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest" \
             --quiet
       - name: Resolve deployed backend URL

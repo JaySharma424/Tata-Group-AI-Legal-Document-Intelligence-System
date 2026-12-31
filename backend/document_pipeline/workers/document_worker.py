@@ -18,6 +18,7 @@ from backend.services.rag_service import RAGKnowledgeService
 from backend.document_pipeline.normalization.normalization_service import ClauseNormalizationService
 from backend.document_pipeline.clause_extraction.reasoning_service import (
     LegalReasoningService,
+    LLMConfigurationError,
     LLMProviderInvocationError,
     LLMStructuredOutputError,
     normalize_risk_level,
@@ -422,7 +423,8 @@ def _retrieve_policies_operation(state: dict) -> dict:
 def _evaluate_clauses_operation(state: dict) -> dict:
     normalized = state["normalization_service"].normalize_clauses(state["enriched_candidates"])
     final_clauses = []
-    batch_size = 6
+    # Smaller batches reduce provider latency and avoid long-running NIM requests.
+    batch_size = 3
     for start in range(0, len(normalized), batch_size):
         batch = normalized[start:start + batch_size]
         try:
@@ -647,7 +649,7 @@ def process_document(
                     "Could not flag failed analysis for manual review "
                     f"({type(flag_error).__name__})."
                 )
-            if isinstance(e, LLMProviderInvocationError):
+            if isinstance(e, (LLMConfigurationError, LLMProviderInvocationError, LLMStructuredOutputError)):
                 user_message = f"Clause analysis failed: {str(e)[:420]}"
             elif isinstance(e, RuntimeError) and "invalid JSON" in str(e).lower():
                 user_message = f"Clause analysis failed: {str(e)[:420]}"
@@ -674,7 +676,7 @@ def process_document(
                     "error_type": type(e).__name__,
                     "error_message": (
                         str(e)[:420]
-                        if isinstance(e, (LLMProviderInvocationError, LLMStructuredOutputError))
+                        if isinstance(e, (LLMConfigurationError, LLMProviderInvocationError, LLMStructuredOutputError))
                         else None
                     ),
                     "failed_stage": failed_stage,

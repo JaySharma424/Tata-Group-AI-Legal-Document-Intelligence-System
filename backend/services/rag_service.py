@@ -22,7 +22,6 @@ from sqlalchemy import text
 
 from backend.database import Base, SessionLocal, engine
 from backend.models import KnowledgeBaseModel
-from backend.services.llm_config import get_llm_config
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +40,11 @@ class RAGKnowledgeService:
         except Exception as exc:
             logger.warning("Knowledge base schema check failed (%s)", type(exc).__name__)
 
-        google_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        config = get_llm_config()
-        db_key = config.get("api_key", "")
-        if db_key and not any(db_key.startswith(prefix) for prefix in ("nvapi-", "sk-", "gsk_")):
-            google_key = db_key
+        # Embeddings use the dedicated GCP Gemini secret, never the active
+        # business-unit reasoning provider key (which may be an NVIDIA key).
+        google_key = (
+            os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+        ).strip()
 
         try:
             self.client = self._create_embedding_client(google_key)
@@ -78,10 +77,26 @@ class RAGKnowledgeService:
             location = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1").strip()
             if not project:
                 raise ValueError("GOOGLE_CLOUD_PROJECT is required for Vertex AI embeddings.")
-            return genai.Client(vertexai=True, project=project, location=location)
+            return genai.Client(
+                vertexai=True,
+                project=project,
+                location=location,
+                http_options=types.HttpOptions(
+                    timeout=120_000,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            )
         if self.embedding_provider not in {"api_key", "google"}:
             raise ValueError("GEMINI_EMBEDDING_PROVIDER must be 'api_key' or 'vertexai'.")
-        return genai.Client(api_key=google_key) if google_key else None
+        if not google_key:
+            return None
+        return genai.Client(
+            api_key=google_key,
+            http_options=types.HttpOptions(
+                timeout=120_000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
 
     def _fit_vector(self, values: List[float]) -> List[float]:
         vector = list(values[:self.vector_dim])
@@ -89,7 +104,7 @@ class RAGKnowledgeService:
             vector.extend([0.0] * (self.vector_dim - len(vector)))
         return vector
 
-    def _get_embeddings(self, texts: List[str], retries: int = 2) -> List[List[float]]:
+    def _get_embeddings(self, texts: List[str], retries: int = 1) -> List[List[float]]:
         if not self.has_api_key or not self.client:
             raise RuntimeError("Gemini embeddings are not configured.")
         if not texts or any(not item.strip() for item in texts):

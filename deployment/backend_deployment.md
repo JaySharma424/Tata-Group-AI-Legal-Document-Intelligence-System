@@ -46,7 +46,7 @@ repository or command history:
 * `DATABASE_URL` — already present in the project at the last name-only check;
   verify that it points to the intended PostgreSQL database.
 * `JWT_SECRET` — required for signing and verifying authentication tokens.
-* `GEMINI_API_KEY` — the Cloud Run default for Gemini-powered document analysis when no business-unit provider override is active. The CI/CD deployment attaches the latest secret version to the backend service.
+* `GEMINI_API_KEY` — the Cloud Run default reasoning key when no business-unit provider override is active, and the dedicated Gemini embedding key in all configurations. The GitHub Actions workflow sets `GEMINI_EMBEDDING_PROVIDER=api_key` and attaches the latest Secret Manager version. When NVIDIA is active in Admin, NVIDIA handles clause reasoning and risk classification while this GCP Gemini key remains dedicated to embeddings. Do not copy the NVIDIA key into `GEMINI_API_KEY`.
 * `GEMINI_LLM_MODEL` — optional default model override; use `gemini-3.8-flash` unless a business-unit provider has its own model saved in the Admin portal.
 * `LLM_CONFIG_ENCRYPTION_KEY` — recommended dedicated secret for encrypting
   business-unit provider keys stored in PostgreSQL. If omitted, the backend
