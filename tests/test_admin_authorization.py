@@ -421,6 +421,9 @@ def test_business_unit_config_does_not_fall_back_to_global_key(monkeypatch):
         def filter(self, *_conditions):
             return self
 
+        def order_by(self, *_columns):
+            return self
+
         def first(self):
             return None
 
@@ -688,6 +691,9 @@ def test_owner_account_cannot_be_rejected():
 def test_business_unit_config_uses_cloud_run_gemini_fallback_when_unconfigured(monkeypatch):
     class Query:
         def filter(self, *_conditions):
+            return self
+
+        def order_by(self, *_columns):
             return self
 
         def first(self):
