@@ -27,6 +27,10 @@ def robust_json_harvester(raw_text: str) -> List[Dict[str, Any]]:
     return []
 
 
+class LLMConfigurationError(RuntimeError):
+    """The active provider configuration could not be loaded or is incomplete."""
+
+
 class LLMProviderInvocationError(RuntimeError):
     """A provider/network/auth/quota failure; it must not trigger per-clause retries."""
 
@@ -75,10 +79,18 @@ class LegalReasoningService:
         if not normalized_clauses:
             return []
 
-        config = get_llm_config(business_unit)
-        api_key = config.get("api_key", "")
-        selected_llm = config.get("llm_model", "")
-        provider = config.get("provider", "")
+        try:
+            config = get_llm_config(business_unit)
+        except Exception as exc:
+            raise LLMConfigurationError(
+                f"Could not load the active provider configuration for '{business_unit}' "
+                f"({type(exc).__name__}). Check the saved provider key and the backend "
+                "LLM_CONFIG_ENCRYPTION_KEY/JWT_SECRET encryption configuration."
+            ) from exc
+
+        api_key = (config.get("api_key") or "").strip()
+        selected_llm = (config.get("llm_model") or "").strip()
+        provider = (config.get("provider") or "").strip()
 
         clauses_context = []
         for idx, c in enumerate(normalized_clauses, start=1):
@@ -119,7 +131,21 @@ Return ONLY a valid JSON array of objects with these exact keys:
 """
 
         if not api_key or not selected_llm or not provider:
-            raise RuntimeError(f"No active extraction provider is configured for {business_unit}.")
+            source = config.get("config_source") or (
+                "GCP Gemini fallback" if config.get("is_environment_fallback") else "Admin override"
+            )
+            missing = [
+                name for name, value in (
+                    ("provider", provider),
+                    ("model", selected_llm),
+                    ("API key", api_key),
+                ) if not value
+            ]
+            raise LLMConfigurationError(
+                f"The effective {source} configuration for '{business_unit}' is incomplete: "
+                f"missing {', '.join(missing)}. The document reasoning provider is separate "
+                "from the Gemini embedding credential."
+            )
 
         try:
             response = create_chat_model(provider, selected_llm, api_key).invoke(prompt)
