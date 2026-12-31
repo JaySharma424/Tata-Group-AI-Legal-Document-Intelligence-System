@@ -431,6 +431,9 @@ def test_business_unit_config_does_not_fall_back_to_global_key(monkeypatch):
         def first(self):
             return None
 
+        def all(self):
+            return []
+
     class Database:
         def query(self, *_models):
             return Query()
