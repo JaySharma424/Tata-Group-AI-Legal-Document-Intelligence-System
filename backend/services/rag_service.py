@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 from qdrant_client import QdrantClient
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from qdrant_client.models import (
     Distance,
     FieldCondition,
@@ -288,8 +289,11 @@ class RAGKnowledgeService:
                             "text": payload.get("text", ""),
                             "risk_level": payload.get("risk_level", "MEDIUM"),
                         }
-                    candidate["semantic_score"] = float(result.score)
-                    semantic_items[candidate["ref"]] = candidate
+                    candidate_score = float(result.score)
+                    existing_candidate = semantic_items.get(candidate["ref"])
+                    if not existing_candidate or candidate_score > existing_candidate["semantic_score"]:
+                        candidate["semantic_score"] = candidate_score
+                        semantic_items[candidate["ref"]] = candidate
             except Exception as exc:
                 logger.warning("Qdrant semantic search failed (%s)", type(exc).__name__)
 
@@ -427,6 +431,55 @@ class RAGKnowledgeService:
             records.setdefault(policy["reference_id"], policy)
         return list(records.values())
 
+    def _build_policy_embedding_chunks(
+        self,
+        records: List[Dict[str, Any]],
+        chunk_size: int = 900,
+        chunk_overlap: int = 120,
+    ) -> List[Dict[str, Any]]:
+        """Split long policy records on paragraph/sentence boundaries with citation context."""
+        chunks: List[Dict[str, Any]] = []
+        for record in records:
+            reference_id = str(record.get("reference_id") or record.get("id") or "POLICY")
+            context_header = "\n".join([
+                f"Policy title: {record.get('title', '')}",
+                f"Category: {record.get('category', '')}",
+                f"Reference ID: {reference_id}",
+                f"Jurisdiction: {record.get('jurisdiction', 'Global')}",
+            ]).strip()
+            source_text = (record.get("search_text") or record.get("guidance") or "").strip()
+            if not source_text:
+                continue
+
+            content_limit = max(200, chunk_size - len(context_header) - 32)
+            splitter = RecursiveCharacterTextSplitter(
+                chunk_size=content_limit,
+                chunk_overlap=min(chunk_overlap, content_limit - 1),
+                separators=["\n\n", "\n", ". ", "; ", ", ", " ", ""],
+                length_function=len,
+                is_separator_regex=False,
+            )
+            sections = splitter.split_text(source_text) or [source_text]
+            for chunk_index, section in enumerate(sections):
+                embedding_text = (
+                    f"{context_header}\nPolicy section {chunk_index + 1}/{len(sections)}:\n"
+                    f"{section.strip()}"
+                )
+                chunk_record = dict(record)
+                source_id = str(record.get("id") or reference_id)
+                chunk_record.update({
+                    "point_id": str(uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"tata-legal-policy:{source_id}:chunk:{chunk_index}",
+                    )),
+                    "embedding_text": embedding_text,
+                    "chunk_context": context_header,
+                    "chunk_index": chunk_index,
+                    "chunk_count": len(sections),
+                })
+                chunks.append(chunk_record)
+        return chunks
+
     def _ensure_collection(self) -> None:
         if not self.qdrant:
             raise RuntimeError("Qdrant is not configured.")
@@ -458,19 +511,17 @@ class RAGKnowledgeService:
         records = self._load_knowledge_records()
         if not records:
             raise RuntimeError("No knowledge base policies were found to index.")
+        chunks = self._build_policy_embedding_chunks(records)
+        if not chunks:
+            raise RuntimeError("No non-empty policy chunks were produced for embedding.")
         self._ensure_collection()
 
         upserted = 0
-        for start in range(0, len(records), batch_size):
-            batch = records[start:start + batch_size]
-            vectors = self._get_embeddings([record["search_text"] for record in batch])
+        for start in range(0, len(chunks), batch_size):
+            batch = chunks[start:start + batch_size]
+            vectors = self._get_embeddings([record["embedding_text"] for record in batch])
             points = []
             for record, vector in zip(batch, vectors):
-                try:
-                    point_id = str(uuid.UUID(record["id"]))
-                except (ValueError, AttributeError):
-                    point_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"tata-legal:{record['reference_id']}"))
-
                 payload = {
                     "knowledge_id": record["id"],
                     "ref": record["reference_id"],
@@ -482,9 +533,12 @@ class RAGKnowledgeService:
                     "policy_text": record["guidance"],
                     "guidelines": record["guidelines"],
                     "source": record["source_file"],
-                    "text": record["search_text"],
+                    "text": record["embedding_text"],
+                    "chunk_context": record["chunk_context"],
+                    "chunk_index": record["chunk_index"],
+                    "chunk_count": record["chunk_count"],
                 }
-                points.append(PointStruct(id=point_id, vector=vector, payload=payload))
+                points.append(PointStruct(id=record["point_id"], vector=vector, payload=payload))
 
             self.qdrant.upsert(
                 collection_name=self.collection_name,
@@ -499,6 +553,7 @@ class RAGKnowledgeService:
             "embedding_model": self.embedding_model_name,
             "embedding_dimension": self.vector_dim,
             "source_records": len(records),
+            "embedding_chunks": len(chunks),
             "upserted_points": upserted,
         }
 
