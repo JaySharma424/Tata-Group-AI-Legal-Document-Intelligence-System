@@ -720,31 +720,25 @@ def test_robust_json_harvester_handles_nvidia_structured_envelopes_and_text_bloc
     ]) == [clause]
 
 
-def test_nvidia_clause_reasoning_uses_structured_schema_and_output_token_budget(monkeypatch):
+def test_nvidia_clause_reasoning_uses_plain_chat_json_and_output_token_budget(monkeypatch):
     captured = {}
 
-    class StructuredRunnable:
-        def invoke(self, _prompt):
-            return {
-                "analyses": [{
-                    "clause_type": "Liability",
-                    "extracted_text": "The supplier accepts unlimited liability.",
-                    "confidence_score": 0.91,
-                    "risk_level": "HIGH",
-                    "risk_rationale": "Unlimited liability exceeds the approved cap in POLICY-LIAB-001.",
-                    "involved_party": "Supplier",
-                    "rag_reference_used": "POLICY-LIAB-001",
-                    "page_reference": "4",
-                    "obligation_owner": "Procurement",
-                    "recommended_action": "Escalate to Legal and negotiate a cap.",
-                    "proposed_redline": "The Supplier's aggregate liability shall be capped at 100% of annual fees.",
-                }]
-            }
-
     class FakeNvidiaModel:
-        def with_structured_output(self, schema):
-            captured["schema"] = schema
-            return StructuredRunnable()
+        def invoke(self, prompt):
+            captured["prompt"] = prompt
+            return SimpleNamespace(content=json.dumps({"analyses": [{
+                "clause_type": "Liability",
+                "extracted_text": "The supplier accepts unlimited liability.",
+                "confidence_score": 0.91,
+                "risk_level": "HIGH",
+                "risk_rationale": "Unlimited liability exceeds the approved cap in POLICY-LIAB-001.",
+                "involved_party": "Supplier",
+                "rag_reference_used": "POLICY-LIAB-001",
+                "page_reference": "4",
+                "obligation_owner": "Procurement",
+                "recommended_action": "Escalate to Legal and negotiate a cap.",
+                "proposed_redline": "The Supplier's aggregate liability shall be capped at 100% of annual fees.",
+            }]}))
 
     def fake_create_chat_model(provider, model, api_key, **kwargs):
         captured.update({
@@ -757,7 +751,7 @@ def test_nvidia_clause_reasoning_uses_structured_schema_and_output_token_budget(
 
     monkeypatch.setattr(reasoning_service_module, "get_llm_config", lambda _unit: {
         "provider": "nvidia",
-        "llm_model": "nvidia/test-legal-model",
+        "llm_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "api_key": "test-nvidia-key",
         "is_configured": True,
         "config_source": "global_default",
@@ -783,19 +777,39 @@ def test_nvidia_clause_reasoning_uses_structured_schema_and_output_token_budget(
     assert result[0]["risk_level"] == "HIGH"
     assert result[0]["rag_reference_used"] == "POLICY-LIAB-001"
     assert captured["provider"] == "nvidia"
-    assert captured["model"] == "nvidia/test-legal-model"
+    assert captured["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
     assert captured["model_options"]["max_completion_tokens"] == 6144
-    assert captured["schema"]["required"] == ["analyses"]
-    assert captured["schema"]["properties"]["analyses"]["items"]["required"] == [
-        "clause_type",
-        "extracted_text",
-        "confidence_score",
-        "risk_level",
-        "risk_rationale",
-        "involved_party",
-        "rag_reference_used",
-        "page_reference",
-        "obligation_owner",
-        "recommended_action",
-        "proposed_redline",
-    ]
+    assert "Return exactly one JSON object" in captured["prompt"]
+    assert "with_structured_output" not in captured["prompt"]
+
+
+def test_nvidia_admin_connection_test_uses_plain_chat_completion(monkeypatch):
+    from backend.api.v1 import admin_routes
+
+    captured = {}
+
+    class FakeNvidiaModel:
+        def invoke(self, prompt):
+            captured["prompt"] = prompt
+            return SimpleNamespace(content="OK")
+
+    def fake_create_chat_model(provider, model, api_key, **kwargs):
+        captured.update({
+            "provider": provider,
+            "model": model,
+            "api_key": api_key,
+            **kwargs,
+        })
+        return FakeNvidiaModel()
+
+    monkeypatch.setattr(admin_routes, "create_chat_model", fake_create_chat_model)
+
+    admin_routes._test_dynamic_llm_connection(
+        "nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", "test-key"
+    )
+
+    assert captured["provider"] == "nvidia"
+    assert captured["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
+    assert captured["api_key"] == "test-key"
+    assert captured["max_completion_tokens"] == 64
+    assert "exactly the uppercase token OK" in captured["prompt"]
