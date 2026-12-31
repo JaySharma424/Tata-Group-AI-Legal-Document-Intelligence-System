@@ -776,11 +776,20 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
         }])
 
     class FakeReasoningModel:
-        def invoke(self, _prompt):
-            return FakeReasoningResponse()
+        def with_structured_output(self, schema):
+            reasoning_call["structured_schema"] = schema
+            return self
 
-    def fake_create_chat_model(provider, model, api_key):
-        reasoning_call.update({"provider": provider, "model": model, "api_key": api_key})
+        def invoke(self, _prompt):
+            return {"analyses": json.loads(FakeReasoningResponse.content)}
+
+    def fake_create_chat_model(provider, model, api_key, **kwargs):
+        reasoning_call.update({
+            "provider": provider,
+            "model": model,
+            "api_key": api_key,
+            **kwargs,
+        })
         return FakeReasoningModel()
 
     monkeypatch.setattr(
@@ -864,11 +873,11 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
         user_role="Procurement Specialist",
     )
     assert evaluated[0]["risk_level"] == "HIGH"
-    assert reasoning_call == {
-        "provider": "nvidia",
-        "model": "nvidia/nemotron-test",
-        "api_key": api_key,
-    }
+    assert reasoning_call["provider"] == "nvidia"
+    assert reasoning_call["model"] == "nvidia/nemotron-test"
+    assert reasoning_call["api_key"] == api_key
+    assert reasoning_call["max_completion_tokens"] == 6144
+    assert reasoning_call["structured_schema"]["required"] == ["analyses"]
 
     class BackgroundTasks:
         def __init__(self):
@@ -1181,3 +1190,38 @@ def test_nvidia_chat_client_uses_extended_transport_timeout(monkeypatch):
     assert captured["model"] == "nvidia/nemotron-test"
     assert captured["api_key"] == "test-nvidia-key"
     assert captured["timeout"] == 180
+
+
+
+def test_nvidia_admin_connection_test_requires_structured_output(monkeypatch):
+    captured = {}
+
+    class StructuredRunnable:
+        def invoke(self, _prompt):
+            return {"status": "OK"}
+
+    class FakeNvidiaModel:
+        def with_structured_output(self, schema):
+            captured["schema"] = schema
+            return StructuredRunnable()
+
+    def fake_create_chat_model(provider, model, api_key, **kwargs):
+        captured.update({
+            "provider": provider,
+            "model": model,
+            "api_key": api_key,
+            **kwargs,
+        })
+        return FakeNvidiaModel()
+
+    monkeypatch.setattr(admin_routes, "create_chat_model", fake_create_chat_model)
+
+    admin_routes._test_dynamic_llm_connection(
+        "nvidia", "nvidia/structured-test-model", "test-key"
+    )
+
+    assert captured["provider"] == "nvidia"
+    assert captured["model"] == "nvidia/structured-test-model"
+    assert captured["api_key"] == "test-key"
+    assert captured["max_completion_tokens"] == 64
+    assert captured["schema"]["required"] == ["status"]

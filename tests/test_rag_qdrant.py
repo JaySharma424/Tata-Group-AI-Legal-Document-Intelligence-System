@@ -20,7 +20,13 @@ from backend.document_pipeline.workers.document_worker import (
     segment_page_clauses_granular,
 )
 from backend.services.rag_service import DEFAULT_QDRANT_COLLECTION, RAGKnowledgeService
-from backend.document_pipeline.clause_extraction.reasoning_service import LLMStructuredOutputError, sanitize_provider_error
+from backend.document_pipeline.clause_extraction.reasoning_service import (
+    LLMStructuredOutputError,
+    LegalReasoningService,
+    robust_json_harvester,
+    sanitize_provider_error,
+)
+from backend.document_pipeline.clause_extraction import reasoning_service as reasoning_service_module
 
 
 class FakeQdrant:
@@ -699,3 +705,97 @@ def test_uploaded_document_chunk_defaults_fit_local_minilm_context_and_keep_page
     assert any("LIABILITY AND INDEMNITY" in chunk["text"] for chunk in chunks)
     assert any(chunk["page"] == 1 for chunk in chunks)
     assert any(chunk["page"] == 2 for chunk in chunks)
+
+
+
+def test_robust_json_harvester_handles_nvidia_structured_envelopes_and_text_blocks():
+    clause = {
+        "clause_type": "Liability",
+        "extracted_text": "The supplier accepts unlimited liability.",
+    }
+    assert robust_json_harvester({"analyses": [clause]}) == [clause]
+    assert robust_json_harvester([
+        {"type": "thinking", "thinking": "I should analyze the policy."},
+        {"type": "text", "text": json.dumps({"analyses": [clause]})},
+    ]) == [clause]
+
+
+def test_nvidia_clause_reasoning_uses_structured_schema_and_output_token_budget(monkeypatch):
+    captured = {}
+
+    class StructuredRunnable:
+        def invoke(self, _prompt):
+            return {
+                "analyses": [{
+                    "clause_type": "Liability",
+                    "extracted_text": "The supplier accepts unlimited liability.",
+                    "confidence_score": 0.91,
+                    "risk_level": "HIGH",
+                    "risk_rationale": "Unlimited liability exceeds the approved cap in POLICY-LIAB-001.",
+                    "involved_party": "Supplier",
+                    "rag_reference_used": "POLICY-LIAB-001",
+                    "page_reference": "4",
+                    "obligation_owner": "Procurement",
+                    "recommended_action": "Escalate to Legal and negotiate a cap.",
+                    "proposed_redline": "The Supplier's aggregate liability shall be capped at 100% of annual fees.",
+                }]
+            }
+
+    class FakeNvidiaModel:
+        def with_structured_output(self, schema):
+            captured["schema"] = schema
+            return StructuredRunnable()
+
+    def fake_create_chat_model(provider, model, api_key, **kwargs):
+        captured.update({
+            "provider": provider,
+            "model": model,
+            "api_key": api_key,
+            "model_options": kwargs,
+        })
+        return FakeNvidiaModel()
+
+    monkeypatch.setattr(reasoning_service_module, "get_llm_config", lambda _unit: {
+        "provider": "nvidia",
+        "llm_model": "nvidia/test-legal-model",
+        "api_key": "test-nvidia-key",
+        "is_configured": True,
+        "config_source": "global_default",
+    })
+    monkeypatch.setattr(reasoning_service_module, "create_chat_model", fake_create_chat_model)
+
+    source_clause = {
+        "clause_type": "Liability",
+        "extracted_text": "The supplier accepts unlimited liability.",
+        "confidence_score": 0.91,
+        "rag_reference_used": "POLICY-LIAB-001",
+        "matched_policy_text": "Supplier liability shall be capped at 100% of annual fees.",
+        "taxonomy_risk": "HIGH",
+        "page_reference": "4",
+    }
+    result = LegalReasoningService().evaluate_risk_and_reasoning(
+        [source_clause],
+        business_unit="Procurement",
+        user_role="Procurement Specialist",
+    )
+
+    assert len(result) == 1
+    assert result[0]["risk_level"] == "HIGH"
+    assert result[0]["rag_reference_used"] == "POLICY-LIAB-001"
+    assert captured["provider"] == "nvidia"
+    assert captured["model"] == "nvidia/test-legal-model"
+    assert captured["model_options"]["max_completion_tokens"] == 6144
+    assert captured["schema"]["required"] == ["analyses"]
+    assert captured["schema"]["properties"]["analyses"]["items"]["required"] == [
+        "clause_type",
+        "extracted_text",
+        "confidence_score",
+        "risk_level",
+        "risk_rationale",
+        "involved_party",
+        "rag_reference_used",
+        "page_reference",
+        "obligation_owner",
+        "recommended_action",
+        "proposed_redline",
+    ]

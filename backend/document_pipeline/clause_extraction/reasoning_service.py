@@ -4,10 +4,100 @@ from typing import Any, Dict, List
 from backend.services.llm_config import create_chat_model, get_llm_config
 
 
-def robust_json_harvester(raw_text: str) -> List[Dict[str, Any]]:
-    if not raw_text:
+CLAUSE_ANALYSIS_RESPONSE_SCHEMA: Dict[str, Any] = {
+    "title": "ClauseAnalysisResponse",
+    "type": "object",
+    "properties": {
+        "analyses": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "clause_type": {"type": "string"},
+                    "extracted_text": {"type": "string"},
+                    "confidence_score": {"type": "number"},
+                    "risk_level": {"type": "string", "enum": ["HIGH", "MEDIUM", "LOW"]},
+                    "risk_rationale": {"type": "string"},
+                    "involved_party": {"type": "string"},
+                    "rag_reference_used": {"type": "string"},
+                    "page_reference": {"type": "string"},
+                    "obligation_owner": {"type": "string"},
+                    "recommended_action": {"type": "string"},
+                    "proposed_redline": {"type": ["string", "null"]},
+                },
+                "required": [
+                    "clause_type",
+                    "extracted_text",
+                    "confidence_score",
+                    "risk_level",
+                    "risk_rationale",
+                    "involved_party",
+                    "rag_reference_used",
+                    "page_reference",
+                    "obligation_owner",
+                    "recommended_action",
+                    "proposed_redline",
+                ],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["analyses"],
+    "additionalProperties": False,
+}
+
+
+def _extract_text_content(content: Any) -> str:
+    """Extract text blocks from LangChain/NVIDIA content without JSON-encoding the blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                block_type = str(block.get("type", "")).lower()
+                text = block.get("text") or block.get("output_text")
+                if isinstance(text, str) and (not block_type or block_type in {"text", "output_text"}):
+                    parts.append(text)
+        return "\n".join(part for part in parts if part.strip())
+    if isinstance(content, dict):
+        text = content.get("text") or content.get("output_text")
+        if isinstance(text, str):
+            return text
+    return ""
+
+
+def robust_json_harvester(raw_text: Any) -> List[Dict[str, Any]]:
+    """Read JSON returned as text, parsed dictionaries, or LangChain content blocks."""
+    parsed: Any = None
+
+    if isinstance(raw_text, dict):
+        parsed = raw_text
+    elif isinstance(raw_text, list):
+        # A list of clause-analysis objects is already parsed. A list of content
+        # blocks is handled as text below instead of being mistaken for analyses.
+        if raw_text and all(isinstance(item, dict) and "clause_type" in item for item in raw_text):
+            return raw_text
+        text = _extract_text_content(raw_text)
+    else:
+        text = _extract_text_content(raw_text)
+
+    if parsed is not None:
+        if isinstance(parsed, dict):
+            for key in ("analyses", "clauses", "results", "items"):
+                value = parsed.get(key)
+                if isinstance(value, list):
+                    return [item for item in value if isinstance(item, dict)]
+            if "clause_type" in parsed and "extracted_text" in parsed:
+                return [parsed]
+            return []
+        if isinstance(parsed, list):
+            return [item for item in parsed if isinstance(item, dict)]
+
+    if not text:
         return []
-    text = str(raw_text)
     md_match = re.search(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
     if md_match:
         text = md_match.group(1)
@@ -17,13 +107,18 @@ def robust_json_harvester(raw_text: str) -> List[Dict[str, Any]]:
         if character not in "[{":
             continue
         try:
-            parsed, _ = decoder.raw_decode(text, index)
+            candidate, _ = decoder.raw_decode(text, index)
         except json.JSONDecodeError:
             continue
-        if isinstance(parsed, list):
-            return [item for item in parsed if isinstance(item, dict)]
-        if isinstance(parsed, dict):
-            return [parsed]
+        if isinstance(candidate, list):
+            return [item for item in candidate if isinstance(item, dict)]
+        if isinstance(candidate, dict):
+            for key in ("analyses", "clauses", "results", "items"):
+                value = candidate.get(key)
+                if isinstance(value, list):
+                    return [item for item in value if isinstance(item, dict)]
+            if "clause_type" in candidate and "extracted_text" in candidate:
+                return [candidate]
     return []
 
 
@@ -130,8 +225,11 @@ INSTRUCTIONS:
 5. Set 'confidence_score' to the exact numeric value from 'retrieval_score'.
 6. In 'proposed_redline': If HIGH or MEDIUM, write a redline amending the clause into full compliance. If LOW, set to null.
 
-Return ONLY a valid JSON array of objects with these exact keys:
-["clause_type", "extracted_text", "confidence_score", "risk_level", "risk_rationale", "involved_party", "rag_reference_used", "page_reference", "obligation_owner", "recommended_action", "proposed_redline"]
+Return exactly one JSON object with an "analyses" array containing exactly one output object for every input clause.
+The analyses array must preserve input order. Do not omit a clause, even when its policy is missing.
+Each object must contain all required fields:
+["clause_type", "extracted_text", "confidence_score", "risk_level", "risk_rationale", "involved_party", "rag_reference_used", "page_reference", "obligation_owner", "recommended_action", "proposed_redline"].
+Use null for proposed_redline only when the risk level is LOW. Return no commentary or markdown.
 """
 
         if not api_key or not selected_llm or not provider:
@@ -152,7 +250,24 @@ Return ONLY a valid JSON array of objects with these exact keys:
             )
 
         try:
-            response = create_chat_model(provider, selected_llm, api_key).invoke(prompt)
+            if provider.lower() == "nvidia":
+                # NVIDIA NIM supports schema-constrained generation. The model is
+                # asked for an object envelope so the parser can validate the
+                # complete list instead of relying on free-form JSON instructions.
+                model = create_chat_model(
+                    provider,
+                    selected_llm,
+                    api_key,
+                    max_completion_tokens=6144,
+                )
+                structured_model = model.with_structured_output(CLAUSE_ANALYSIS_RESPONSE_SCHEMA)
+                structured_response = structured_model.invoke(prompt)
+                parsed = robust_json_harvester(structured_response)
+            else:
+                response = create_chat_model(provider, selected_llm, api_key).invoke(prompt)
+                parsed = robust_json_harvester(
+                    getattr(response, "content", response)
+                )
         except Exception as exc:
             safe_detail = sanitize_provider_error(exc, api_key)
             print(
@@ -163,9 +278,6 @@ Return ONLY a valid JSON array of objects with these exact keys:
             raise LLMProviderInvocationError(
                 f"{provider} model '{selected_llm}' request failed: {safe_detail}"
             ) from exc
-
-        raw_output = response.content if isinstance(response.content, str) else json.dumps(response.content)
-        parsed = robust_json_harvester(raw_output)
         valid = [
             item for item in parsed
             if isinstance(item, dict) and "clause_type" in item and "extracted_text" in item
