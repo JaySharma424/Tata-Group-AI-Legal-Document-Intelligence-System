@@ -3,11 +3,18 @@ import hashlib
 import os
 
 from cryptography.fernet import Fernet, InvalidToken
+from sqlalchemy import func
 
 from backend.database import SessionLocal, engine
 from backend.models import BusinessUnitLLMConfigModel, SystemConfigModel
 
 SUPPORTED_LLM_PROVIDERS = {"nvidia", "gemini", "openai", "claude"}
+
+
+def _business_unit_filter(business_unit: str):
+    """Match legacy business-unit values despite case or surrounding whitespace."""
+    normalized = (business_unit or "").strip().casefold()
+    return func.lower(func.trim(BusinessUnitLLMConfigModel.business_unit)) == normalized
 DEFAULT_GEMINI_REASONING_MODEL = "gemini-3.8-flash"
 DEPRECATED_GEMINI_REASONING_MODELS = {
     "gemini-2.5-pro",
@@ -84,7 +91,7 @@ def get_business_unit_llm_configs(business_unit: str) -> list[dict]:
     try:
         rows = (
             db.query(BusinessUnitLLMConfigModel)
-            .filter(BusinessUnitLLMConfigModel.business_unit == business_unit)
+            .filter(_business_unit_filter(business_unit))
             .order_by(BusinessUnitLLMConfigModel.provider.asc())
             .all()
         )
@@ -108,7 +115,7 @@ def get_business_unit_provider_config(business_unit: str, provider: str) -> dict
         row = (
             db.query(BusinessUnitLLMConfigModel)
             .filter(
-                BusinessUnitLLMConfigModel.business_unit == business_unit,
+                _business_unit_filter(business_unit),
                 BusinessUnitLLMConfigModel.provider == provider,
             )
             .first()
@@ -132,6 +139,7 @@ def update_business_unit_llm_config(
     llm_model: str,
     api_key: str | None,
 ) -> dict:
+    business_unit = (business_unit or "").strip()
     normalized_provider = provider.strip().lower()
     if normalized_provider not in SUPPORTED_LLM_PROVIDERS:
         raise ValueError("Unsupported LLM provider.")
@@ -190,7 +198,8 @@ def update_business_unit_llm_config(
 
 def use_gcp_default_for_business_unit(business_unit: str) -> dict:
     """Deactivate saved provider overrides so the Cloud Run Gemini key becomes active."""
-    if not business_unit.strip():
+    business_unit = (business_unit or "").strip()
+    if not business_unit:
         raise ValueError("Business unit is required.")
     default_config = get_gcp_default_llm_config()
     if not default_config["is_configured"]:
@@ -229,7 +238,7 @@ def create_chat_model(provider: str, model: str, api_key: str, *, temperature: f
     normalized_provider = provider.strip().lower()
     if normalized_provider == "nvidia":
         from langchain_nvidia_ai_endpoints import ChatNVIDIA
-        return ChatNVIDIA(model=model, api_key=api_key, temperature=temperature)
+        return ChatNVIDIA(model=model, api_key=api_key, temperature=temperature, timeout=180)
     if normalized_provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
         return ChatGoogleGenerativeAI(model=model, api_key=api_key, temperature=temperature, max_retries=1, timeout=45)
