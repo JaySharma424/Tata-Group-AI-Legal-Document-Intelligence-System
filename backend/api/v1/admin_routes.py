@@ -268,6 +268,31 @@ async def activate_gcp_default(
 
 
 def _test_dynamic_llm_connection(provider: str, model_name: str, api_key: str) -> None:
+    if provider.strip().lower() == "nvidia":
+        model = create_chat_model(
+            provider,
+            model_name,
+            api_key,
+            max_completion_tokens=64,
+        )
+        schema = {
+            "title": "NvidiaConnectionTest",
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["OK"]},
+            },
+            "required": ["status"],
+            "additionalProperties": False,
+        }
+        response = model.with_structured_output(schema).invoke(
+            "Return the JSON object required by the schema with status set to OK."
+        )
+        if not isinstance(response, dict) or response.get("status") != "OK":
+            raise ValueError(
+                "The NVIDIA model answered but did not pass the required structured-output test."
+            )
+        return
+
     create_chat_model(provider, model_name, api_key).invoke(
         "Connection test. Respond exactly with the word: OK"
     )
