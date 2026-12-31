@@ -63,12 +63,18 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
         with:
           project_id: ${{ vars.GCP_PROJECT_ID }}
-      - name: Verify default Gemini secret is available to the deployer
+      - name: Verify required Secret Manager references are available to the deployer
         run: |
-          gcloud secrets describe GEMINI_API_KEY --project "$PROJECT_ID" >/dev/null || {
-            echo "Grant the GitHub deployer Secret Manager Viewer on GEMINI_API_KEY, and confirm the secret exists." >&2
-            exit 1
-          }
+          for SECRET_NAME in DATABASE_URL QDRANT_URL QDRANT_API_KEY; do
+            gcloud secrets describe "$SECRET_NAME" --project "$PROJECT_ID" >/dev/null || {
+              echo "Grant the GitHub deployer roles/secretmanager.viewer on $SECRET_NAME, and grant the Cloud Run runtime service account roles/secretmanager.secretAccessor." >&2
+              exit 1
+            }
+          done
+          # GEMINI_API_KEY remains an optional explicit Gemini reasoning fallback.
+          if gcloud secrets describe GEMINI_API_KEY --project "$PROJECT_ID" >/dev/null 2>&1; then
+            echo "GEMINI_API_KEY Secret Manager entry is available."
+          fi
       - name: Resolve existing frontend origin
         run: |
           FRONTEND_ORIGIN="$(gcloud run services describe tata-ai-frontend --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)' 2>/dev/null || true)"
@@ -90,9 +96,40 @@ jobs:
             --project "$PROJECT_ID" \
             --service-account "$BACKEND_RUNTIME_SERVICE_ACCOUNT" \
             --allow-unauthenticated \
-            --update-env-vars "GEMINI_EMBEDDING_PROVIDER=api_key,GEMINI_LLM_MODEL=gemini-3.8-flash,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION}${FRONTEND_ORIGIN:+,FRONTEND_ORIGIN=$FRONTEND_ORIGIN}" \
-            --update-secrets "GEMINI_API_KEY=GEMINI_API_KEY:latest" \
+            --cpu 2 \
+            --memory 2Gi \
+            --update-env-vars "QDRANT_COLLECTION=tata_legal_knowledge_v5_minilm_l6_v2,EMBEDDING_MODEL_NAME=sentence-transformers/all-MiniLM-L6-v2,EMBEDDING_DEVICE=cpu,EMBEDDING_BATCH_SIZE=32,GEMINI_LLM_MODEL=gemini-3.8-flash,GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GOOGLE_CLOUD_LOCATION=${REGION}${FRONTEND_ORIGIN:+,FRONTEND_ORIGIN=$FRONTEND_ORIGIN}" \
+            --update-secrets "DATABASE_URL=DATABASE_URL:latest,QDRANT_URL=QDRANT_URL:latest,QDRANT_API_KEY=QDRANT_API_KEY:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest" \
             --quiet
+      - name: Rebuild policy vectors in Qdrant with local MiniLM embeddings
+        run: |
+          # Reuse the Cloud SQL instance attached to the live backend. The job
+          # runs once against the new versioned collection; the old collection
+          # remains available for rollback.
+          CLOUDSQL_INSTANCES="$(gcloud run services describe tata-ai-backend \
+            --region "$REGION" --project "$PROJECT_ID" \
+            --format="value(spec.template.metadata.annotations['run.googleapis.com/cloudsql-instances'])" 2>/dev/null || true)"
+          JOB_ARGS=(
+            --image "$BACKEND_IMAGE"
+            --region "$REGION"
+            --project "$PROJECT_ID"
+            --service-account "$BACKEND_RUNTIME_SERVICE_ACCOUNT"
+            --tasks 1
+            --max-retries 0
+            --task-timeout 3600
+            --cpu 2
+            --memory 2Gi
+            --set-env-vars "QDRANT_COLLECTION=tata_legal_knowledge_v5_minilm_l6_v2,EMBEDDING_MODEL_NAME=sentence-transformers/all-MiniLM-L6-v2,EMBEDDING_DEVICE=cpu,EMBEDDING_BATCH_SIZE=32"
+            --set-secrets "DATABASE_URL=DATABASE_URL:latest,QDRANT_URL=QDRANT_URL:latest,QDRANT_API_KEY=QDRANT_API_KEY:latest"
+            --command python
+            --args "-m,backend.scripts.sync_qdrant"
+          )
+          if [ -n "$CLOUDSQL_INSTANCES" ]; then
+            JOB_ARGS+=(--set-cloudsql-instances "$CLOUDSQL_INSTANCES")
+          fi
+          gcloud run jobs deploy tata-ai-qdrant-sync "${JOB_ARGS[@]}" --quiet
+          gcloud run jobs execute tata-ai-qdrant-sync \
+            --region "$REGION" --project "$PROJECT_ID" --wait
       - name: Resolve deployed backend URL
         run: |
           BACKEND_URL="$(gcloud run services describe tata-ai-backend --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)')"
