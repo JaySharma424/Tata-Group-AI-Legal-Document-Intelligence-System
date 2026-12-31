@@ -423,7 +423,8 @@ def _retrieve_policies_operation(state: dict) -> dict:
 def _evaluate_clauses_operation(state: dict) -> dict:
     normalized = state["normalization_service"].normalize_clauses(state["enriched_candidates"])
     final_clauses = []
-    batch_size = 6
+    # Smaller batches reduce provider latency and avoid long-running NIM requests.
+    batch_size = 3
     for start in range(0, len(normalized), batch_size):
         batch = normalized[start:start + batch_size]
         try:
