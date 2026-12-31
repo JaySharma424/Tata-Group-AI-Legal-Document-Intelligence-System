@@ -1192,17 +1192,13 @@ def test_nvidia_chat_client_uses_extended_transport_timeout(monkeypatch):
 
 
 
-def test_nvidia_admin_connection_test_requires_structured_output(monkeypatch):
+def test_nvidia_admin_connection_test_uses_plain_chat_completion(monkeypatch):
     captured = {}
 
-    class StructuredRunnable:
-        def invoke(self, _prompt):
-            return {"status": "OK"}
-
     class FakeNvidiaModel:
-        def with_structured_output(self, schema):
-            captured["schema"] = schema
-            return StructuredRunnable()
+        def invoke(self, prompt):
+            captured["prompt"] = prompt
+            return SimpleNamespace(content="OK")
 
     def fake_create_chat_model(provider, model, api_key, **kwargs):
         captured.update({
@@ -1216,11 +1212,11 @@ def test_nvidia_admin_connection_test_requires_structured_output(monkeypatch):
     monkeypatch.setattr(admin_routes, "create_chat_model", fake_create_chat_model)
 
     admin_routes._test_dynamic_llm_connection(
-        "nvidia", "nvidia/structured-test-model", "test-key"
+        "nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", "test-key"
     )
 
     assert captured["provider"] == "nvidia"
-    assert captured["model"] == "nvidia/structured-test-model"
+    assert captured["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
     assert captured["api_key"] == "test-key"
     assert captured["max_completion_tokens"] == 64
-    assert captured["schema"]["required"] == ["status"]
+    assert "exactly the uppercase token OK" in captured["prompt"]
