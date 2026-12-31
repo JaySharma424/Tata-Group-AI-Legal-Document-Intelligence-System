@@ -11,11 +11,13 @@ from backend.database import get_db
 from backend.models import UserModel
 from backend.document_pipeline.clause_extraction.reasoning_service import sanitize_provider_error
 from backend.services.llm_config import (
+    DEFAULT_PROVIDER_SCOPE,
     create_chat_model,
     get_business_unit_llm_configs,
     get_business_unit_provider_config,
     get_gcp_default_llm_config,
     use_gcp_default_for_business_unit,
+    set_global_default_from_business_unit,
     get_llm_config,
     update_business_unit_llm_config,
 )
@@ -34,6 +36,18 @@ def require_owner_user(current_user: UserModel = Depends(get_current_user)) -> U
 
 
 router = APIRouter(dependencies=[Depends(require_admin_user)])
+
+
+def normalize_provider_scope(value: str) -> str:
+    normalized = (value or "").strip()
+    if normalized.casefold() in {
+        DEFAULT_PROVIDER_SCOPE.casefold(),
+        "all business units",
+        "all business units (default)",
+        "global default",
+    }:
+        return DEFAULT_PROVIDER_SCOPE
+    return normalize_business_unit(normalized, allow_unknown=True)
 
 
 class LLMConfigRequest(BaseModel):
@@ -143,21 +157,18 @@ async def reject_pending_user(
 
 @router.get("/admin/llm-config")
 async def get_config(business_unit: str = Query(min_length=1, max_length=100)):
-    selected_business_unit = normalize_business_unit(business_unit, allow_unknown=True)
+    selected_business_unit = normalize_provider_scope(business_unit)
     providers = get_business_unit_llm_configs(selected_business_unit)
-    active_provider = next((item for item in providers if item["is_active"]), None)
+    effective_config = get_llm_config(selected_business_unit)
     default_config = get_gcp_default_llm_config()
-    effective_config = active_provider or default_config
-    config_source = "admin_override" if active_provider else (
-        "gcp_default" if default_config["is_configured"] else "unconfigured"
-    )
     return {
         "status": "success",
         "business_unit": selected_business_unit,
-        "provider": effective_config["provider"] if effective_config["is_configured"] else "",
-        "llm_model": effective_config["llm_model"] if effective_config["is_configured"] else "",
-        "is_configured": bool(effective_config["is_configured"]),
-        "config_source": config_source,
+        "provider": effective_config.get("provider", ""),
+        "llm_model": effective_config.get("llm_model", ""),
+        "is_configured": bool(effective_config.get("is_configured")),
+        "config_source": effective_config.get("config_source", "unconfigured"),
+        "inherited_from": effective_config.get("inherited_from"),
         "gcp_default_available": bool(default_config["is_configured"]),
         "providers": providers,
     }
@@ -167,7 +178,7 @@ async def get_config(business_unit: str = Query(min_length=1, max_length=100)):
 async def update_config(req: LLMConfigRequest):
     try:
         updated = update_business_unit_llm_config(
-            business_unit=normalize_business_unit(req.business_unit, allow_unknown=True),
+            business_unit=normalize_provider_scope(req.business_unit),
             provider=req.provider,
             llm_model=req.llm_model,
             api_key=req.api_key,
@@ -189,11 +200,34 @@ async def update_config(req: LLMConfigRequest):
     }
 
 
+@router.post("/admin/llm-config/set-global-default")
+async def set_global_default(business_unit: str = Query(min_length=1, max_length=100)):
+    selected_business_unit = normalize_provider_scope(business_unit)
+    if selected_business_unit == DEFAULT_PROVIDER_SCOPE:
+        raise HTTPException(status_code=400, detail="Choose a configured business unit to copy from.")
+    try:
+        result = set_global_default_from_business_unit(selected_business_unit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail="The selected provider key could not be decrypted.") from exc
+    return {
+        "status": "success",
+        "message": "The active provider has been copied as the default for business units without their own override.",
+        "provider": result["provider"],
+        "llm_model": result["llm_model"],
+        "is_configured": result["is_configured"],
+        "is_active": result["is_active"],
+    }
+
+
 @router.post("/admin/llm-config/use-gcp-default")
 async def activate_gcp_default(
     business_unit: str = Query(min_length=1, max_length=100),
 ):
-    selected_business_unit = normalize_business_unit(business_unit, allow_unknown=True)
+    selected_business_unit = normalize_provider_scope(business_unit)
+    if selected_business_unit == DEFAULT_PROVIDER_SCOPE:
+        raise HTTPException(status_code=400, detail='The GCP default can only be activated for a specific business unit.')
     try:
         result = use_gcp_default_for_business_unit(selected_business_unit)
     except ValueError as exc:
@@ -218,14 +252,9 @@ async def test_llm_connection(req: LLMConfigRequest):
     key = req.api_key.strip() if req.api_key and req.api_key.strip() else ""
     model = req.llm_model.strip()
     if not key:
-        business_unit = normalize_business_unit(req.business_unit, allow_unknown=True)
-        # Prefer the GCP environment default when it is the effective config;
-        # an inactive saved provider key must not shadow the selected default.
+        business_unit = normalize_provider_scope(req.business_unit)
         effective = get_llm_config(business_unit)
-        if (
-            effective.get("provider") == req.provider
-            and effective.get("is_environment_fallback")
-        ):
+        if effective.get("provider") == req.provider and effective.get("api_key"):
             key = effective.get("api_key", "")
             model = model or effective.get("llm_model", "")
         else:
