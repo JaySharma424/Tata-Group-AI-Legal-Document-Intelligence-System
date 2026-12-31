@@ -20,7 +20,13 @@ from backend.document_pipeline.workers.document_worker import (
     segment_page_clauses_granular,
 )
 from backend.services.rag_service import DEFAULT_QDRANT_COLLECTION, RAGKnowledgeService
-from backend.document_pipeline.clause_extraction.reasoning_service import (\n    LLMStructuredOutputError,\n    LegalReasoningService,\n    robust_json_harvester,\n    sanitize_provider_error,\n)\nfrom backend.document_pipeline.clause_extraction import reasoning_service as reasoning_service_module
+from backend.document_pipeline.clause_extraction.reasoning_service import (
+    LLMStructuredOutputError,
+    LegalReasoningService,
+    robust_json_harvester,
+    sanitize_provider_error,
+)
+from backend.document_pipeline.clause_extraction import reasoning_service as reasoning_service_module
 
 
 class FakeQdrant:
