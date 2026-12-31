@@ -137,6 +137,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
   const [keyConfigured, setKeyConfigured] = useState(false);
   const [activeConfigSource, setActiveConfigSource] = useState<'admin_override' | 'global_default' | 'gcp_default' | 'unconfigured'>('unconfigured');
   const [gcpDefaultConfigured, setGcpDefaultConfigured] = useState(false);
+  const [globalDefaultConfigured, setGlobalDefaultConfigured] = useState(false);
   const [configSaving, setConfigSaving] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; msg: string } | null>(null);
@@ -242,6 +243,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       setProviderConfigs(configs);
       setActiveConfigSource(response.data.config_source || 'unconfigured');
       setGcpDefaultConfigured(Boolean(response.data.gcp_default_available));
+      setGlobalDefaultConfigured(Boolean(response.data.global_default_available));
       if (preferEffectiveProvider && effectiveProvider) {
         setSelectedProvider(effectiveProvider);
       }
@@ -311,6 +313,40 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       setTestResult({
         success: false,
         msg: error.response?.data?.detail || 'Could not set the global provider default.',
+      });
+    } finally {
+      setConfigSaving(false);
+    }
+  };
+
+  const handleUseGlobalDefault = async () => {
+    if (!window.confirm(
+      `Deactivate the local ${selectedBusinessUnit} override and inherit the shared Admin default? The saved local keys will be kept but inactive.`
+    )) return;
+
+    setConfigSaving(true);
+    setTestResult(null);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      const response = await axios.post(
+        `${API_BASE_URL}/admin/llm-config/use-global-default`,
+        {},
+        {
+          params: { business_unit: selectedBusinessUnit },
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      await fetchLlmConfig(selectedProvider, true);
+      setApiKey('');
+      setTestResult({
+        success: true,
+        msg: `${selectedBusinessUnit} now inherits ${response.data.provider} / ${response.data.llm_model} from the shared Admin default. Saved local keys were retained.`,
+      });
+    } catch (error: any) {
+      console.error('Failed to activate shared provider default:', error);
+      setTestResult({
+        success: false,
+        msg: error.response?.data?.detail || 'Could not switch this business unit to the shared Admin default.',
       });
     } finally {
       setConfigSaving(false);
@@ -1008,12 +1044,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
             )}
 
             {/* Action Buttons */}
-            <div className="flex gap-4 pt-2">
+            <div className="flex flex-wrap gap-4 pt-2">
+              <button
+                type="button"
+                onClick={handleUseGlobalDefault}
+                disabled={configSaving || !globalDefaultConfigured || selectedBusinessUnit === DEFAULT_PROVIDER_SCOPE || activeConfigSource === 'global_default'}
+                title={globalDefaultConfigured ? 'Deactivate this unit override and inherit the shared Admin provider' : 'Save a provider under All Business Units (default) first'}
+                className="flex-1 border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 font-bold py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider cursor-pointer disabled:opacity-40"
+              >
+                Use Shared Default
+              </button>
+
               <button
                 type="button"
                 onClick={handleUseGcpDefault}
-                disabled={configSaving || !gcpDefaultConfigured || selectedBusinessUnit === DEFAULT_PROVIDER_SCOPE}
-                title={gcpDefaultConfigured ? 'Deactivate saved overrides and use the Cloud Run Gemini key' : 'Cloud Run GEMINI_API_KEY is not available'}
+                disabled={configSaving || !gcpDefaultConfigured || selectedBusinessUnit === DEFAULT_PROVIDER_SCOPE || providerConfigs.length === 0}
+                title={gcpDefaultConfigured ? 'Use the Cloud Run Gemini key for a unit that has saved provider settings' : 'Cloud Run GEMINI_API_KEY is not available'}
                 className="flex-1 border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 font-bold py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 text-xs uppercase tracking-wider cursor-pointer disabled:opacity-40"
               >
                 Use GCP Default
