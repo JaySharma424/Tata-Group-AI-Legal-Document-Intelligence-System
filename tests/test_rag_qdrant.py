@@ -112,11 +112,11 @@ def test_vertex_embedding_client_uses_project_identity(monkeypatch):
     client_options, client = service._create_embedding_client("ignored-api-key")
 
     assert client is expected_client
-    assert client_options == {
-        "vertexai": True,
-        "project": "legal-project",
-        "location": "us-central1",
-    }
+    assert client_options["vertexai"] is True
+    assert client_options["project"] == "legal-project"
+    assert client_options["location"] == "us-central1"
+    assert client_options["http_options"].timeout == 120_000
+    assert client_options["http_options"].retry_options.attempts == 1
 
 
 def test_lexical_fallback_retrieves_policy_without_qdrant(monkeypatch):
@@ -527,3 +527,29 @@ def test_pipeline_telemetry_aggregates_node_runs_and_failures():
         "failures": 1,
         "average_duration_ms": 24,
     }]
+
+
+
+def test_gemini_embedding_client_uses_dedicated_gcp_key_with_bounded_retries(monkeypatch):
+    service = object.__new__(RAGKnowledgeService)
+    captured = {}
+    expected_client = object()
+    monkeypatch.setenv("GEMINI_EMBEDDING_PROVIDER", "api_key")
+    monkeypatch.setenv("GEMINI_API_KEY", "gcp-gemini-secret")
+    monkeypatch.setattr(
+        "backend.services.rag_service.genai.Client",
+        lambda **kwargs: captured.update(kwargs) or expected_client,
+    )
+
+    client = service._create_embedding_client("gcp-gemini-secret")
+
+    assert client is expected_client
+    assert captured["api_key"] == "gcp-gemini-secret"
+    assert captured["http_options"].timeout == 120_000
+    assert captured["http_options"].retry_options.attempts == 1
+
+
+def test_embedding_requests_do_not_add_a_second_retry_layer_by_default():
+    import inspect
+
+    assert inspect.signature(RAGKnowledgeService._get_embeddings).parameters["retries"].default == 1
