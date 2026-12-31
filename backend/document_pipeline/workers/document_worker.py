@@ -186,8 +186,8 @@ def extract_text_and_confidence_all_pages(file_path: str, filename: str) -> tupl
 
 def segment_page_clauses_granular(
     pages_data: list,
-    chunk_size: int = 3200,
-    chunk_overlap: int = 400,
+    chunk_size: int = 900,
+    chunk_overlap: int = 120,
 ) -> list:
     if chunk_size < 1 or chunk_overlap < 0 or chunk_overlap >= chunk_size:
         raise ValueError("chunk_size must be positive and chunk_overlap must be smaller than chunk_size.")
@@ -281,7 +281,7 @@ def segment_page_clauses_granular(
     return chunks
 
 def rephrase_clause_for_policy_retrieval(header: str, text: str) -> str:
-    return f"{header.strip()}\n{text.strip()}"[:2000]
+    return f"{header.strip()}\n{text.strip()}"[:1200]
 
 def _run_observed_node(
     state: dict,
