@@ -640,7 +640,7 @@ def process_document(
         )
         failed_stage = latest_event.step if latest_event else "UNKNOWN"
         safe_error_message = sanitize_provider_error(e)
-        logger.exception(
+        logger.error(
             "Document pipeline failed (job_id=%s, stage=%s, error_type=%s, detail=%s).",
             effective_job_id,
             failed_stage,
