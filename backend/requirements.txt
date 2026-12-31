@@ -53,6 +53,7 @@ datasets
 langchain-community
 
 # Local semantic embeddings (MiniLM-L6-v2, 384 dimensions)
+numpy>=1.26.4,<3.0
 sentence-transformers>=3.4.1
 
 # V2 Architecture: Background processing, semantic chunking & hybrid OCR
