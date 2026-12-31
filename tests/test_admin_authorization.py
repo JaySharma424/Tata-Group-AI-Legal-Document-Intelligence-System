@@ -804,9 +804,19 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
     )
     connection_result = asyncio.run(admin_routes.test_llm_connection(request))
     save_result = asyncio.run(admin_routes.update_config(request))
+    saved_key_test = asyncio.run(admin_routes.test_llm_connection(
+        admin_routes.LLMConfigRequest(
+            business_unit="Enterprise Legal",
+            provider="nvidia",
+            llm_model="nvidia/nemotron-test",
+            api_key=None,
+        )
+    ))
     default_result = asyncio.run(admin_routes.set_global_default("Enterprise Legal"))
 
     assert connection_result["status"] == "success"
+    assert saved_key_test["status"] == "success"
+    assert test_connection["api_key"] == api_key
     assert test_connection == {
         "provider": "nvidia",
         "model": "nvidia/nemotron-test",
