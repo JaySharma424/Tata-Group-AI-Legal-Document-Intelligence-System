@@ -268,7 +268,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
         const units = response.data?.business_units;
         if (Array.isArray(units) && units.length > 0) {
           setBusinessUnits(units);
-          setSelectedBusinessUnit((current) => units.includes(current) ? current : units[0]);
+          setSelectedBusinessUnit((current) => current === DEFAULT_PROVIDER_SCOPE || units.includes(current) ? current : units[0]);
         }
       })
       .catch((error) => console.warn('Business-unit list could not be refreshed.', error));
