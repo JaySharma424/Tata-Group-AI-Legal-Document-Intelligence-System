@@ -251,18 +251,22 @@ Use null for proposed_redline only when the risk level is LOW. Return no comment
 
         try:
             if provider.lower() == "nvidia":
-                # NVIDIA NIM supports schema-constrained generation. The model is
-                # asked for an object envelope so the parser can validate the
-                # complete list instead of relying on free-form JSON instructions.
+                # Hosted NVIDIA Nemotron endpoints may reject LangChain's
+                # with_structured_output adapter: its fallback chain sends the
+                # legacy guided_json field, which this endpoint does not accept.
+                # Use the OpenAI-compatible chat-completions path with the strict
+                # JSON contract already included in the prompt, then validate the
+                # response locally before any clause is persisted.
                 model = create_chat_model(
                     provider,
                     selected_llm,
                     api_key,
                     max_completion_tokens=6144,
                 )
-                structured_model = model.with_structured_output(CLAUSE_ANALYSIS_RESPONSE_SCHEMA)
-                structured_response = structured_model.invoke(prompt)
-                parsed = robust_json_harvester(structured_response)
+                response = model.invoke(prompt)
+                parsed = robust_json_harvester(
+                    getattr(response, "content", response)
+                )
             else:
                 response = create_chat_model(provider, selected_llm, api_key).invoke(prompt)
                 parsed = robust_json_harvester(
