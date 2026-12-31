@@ -2,13 +2,12 @@ import logging
 import math
 import os
 import re
-import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from google import genai
-from google.genai import types
+import numpy as np
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -26,10 +25,31 @@ from backend.models import KnowledgeBaseModel
 logger = logging.getLogger(__name__)
 
 
+EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+EMBEDDING_VECTOR_DIMENSION = 384
+DEFAULT_QDRANT_COLLECTION = "tata_legal_knowledge_v5_minilm_l6_v2"
+
+
+@lru_cache(maxsize=2)
+def _load_local_embedding_model(model_name: str, device: str):
+    """Load one reusable local sentence-transformers model per process."""
+    from sentence_transformers import SentenceTransformer
+
+    model = SentenceTransformer(model_name, device=device)
+    model.max_seq_length = min(int(getattr(model, "max_seq_length", 256)), 256)
+    return model
+
+
 class RAGKnowledgeService:
     def __init__(self, storage_path: str = "./backend/storage/qdrant_db"):
-        self.collection_name = os.getenv("QDRANT_COLLECTION", "tata_legal_knowledge_v4").strip()
-        self.vector_dim = 768
+        self.collection_name = os.getenv("QDRANT_COLLECTION", DEFAULT_QDRANT_COLLECTION).strip()
+        self.vector_dim = EMBEDDING_VECTOR_DIMENSION
+        self.embedding_model_name = (
+            os.getenv("EMBEDDING_MODEL_NAME") or EMBEDDING_MODEL_NAME
+        ).strip()
+        self.embedding_device = (os.getenv("EMBEDDING_DEVICE") or "cpu").strip()
+        self.embedding_provider = "sentence-transformers"
+        self.embedding_configured = True
 
         try:
             Base.metadata.create_all(bind=engine)
@@ -39,20 +59,6 @@ class RAGKnowledgeService:
                 ))
         except Exception as exc:
             logger.warning("Knowledge base schema check failed (%s)", type(exc).__name__)
-
-        # Embeddings use the dedicated GCP Gemini secret, never the active
-        # business-unit reasoning provider key (which may be an NVIDIA key).
-        google_key = (
-            os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
-        ).strip()
-
-        try:
-            self.client = self._create_embedding_client(google_key)
-            self.has_api_key = self.client is not None
-        except Exception as exc:
-            logger.warning("Gemini embedding client initialization failed (%s)", type(exc).__name__)
-            self.client = None
-            self.has_api_key = False
 
         qdrant_url = (os.getenv("QDRANT_URL") or "").strip()
         qdrant_api_key = (os.getenv("QDRANT_API_KEY") or "").strip()
@@ -70,81 +76,57 @@ class RAGKnowledgeService:
                 self.qdrant_initialization_error = type(exc).__name__
                 logger.error("Qdrant client initialization failed (%s)", self.qdrant_initialization_error)
 
-    def _create_embedding_client(self, google_key: Optional[str]):
-        self.embedding_provider = os.getenv("GEMINI_EMBEDDING_PROVIDER", "api_key").strip().lower()
-        if self.embedding_provider == "vertexai":
-            project = os.getenv("GOOGLE_CLOUD_PROJECT") or os.getenv("GCLOUD_PROJECT")
-            location = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1").strip()
-            if not project:
-                raise ValueError("GOOGLE_CLOUD_PROJECT is required for Vertex AI embeddings.")
-            return genai.Client(
-                vertexai=True,
-                project=project,
-                location=location,
-                http_options=types.HttpOptions(
-                    timeout=120_000,
-                    retry_options=types.HttpRetryOptions(attempts=1),
-                ),
-            )
-        if self.embedding_provider not in {"api_key", "google"}:
-            raise ValueError("GEMINI_EMBEDDING_PROVIDER must be 'api_key' or 'vertexai'.")
-        if not google_key:
-            return None
-        return genai.Client(
-            api_key=google_key,
-            http_options=types.HttpOptions(
-                timeout=120_000,
-                retry_options=types.HttpRetryOptions(attempts=1),
-            ),
-        )
-
     def _fit_vector(self, values: List[float]) -> List[float]:
-        vector = list(values[:self.vector_dim])
-        if len(vector) < self.vector_dim:
-            vector.extend([0.0] * (self.vector_dim - len(vector)))
-        return vector
+        vector = np.asarray(values, dtype=np.float32).reshape(-1)
+        if vector.size != self.vector_dim:
+            raise ValueError(
+                f"Local embedding model returned {vector.size} dimensions; "
+                f"expected {self.vector_dim}."
+            )
+        if not np.isfinite(vector).all():
+            raise ValueError("Local embedding model returned non-finite values.")
+        return vector.tolist()
 
-    def _get_embeddings(self, texts: List[str], retries: int = 1) -> List[List[float]]:
-        if not self.has_api_key or not self.client:
-            raise RuntimeError("Gemini embeddings are not configured.")
-        if not texts or any(not item.strip() for item in texts):
-            raise ValueError("Embedding inputs must not be empty.")
+    def _get_embeddings(self, texts: List[str]) -> List[List[float]]:
+        if not texts or any(not isinstance(item, str) or not item.strip() for item in texts):
+            raise ValueError("Embedding inputs must be non-empty strings.")
 
-        for attempt in range(retries):
-            try:
-                response = self.client.models.embed_content(
-                    model="gemini-embedding-001",
-                    contents=[item[:2000] for item in texts],
-                    config=types.EmbedContentConfig(output_dimensionality=self.vector_dim),
+        try:
+            model = _load_local_embedding_model(
+                self.embedding_model_name,
+                self.embedding_device,
+            )
+            encoded = model.encode(
+                [item[:8000] for item in texts],
+                batch_size=max(1, int(os.getenv("EMBEDDING_BATCH_SIZE", "32"))),
+                show_progress_bar=False,
+                convert_to_numpy=True,
+                normalize_embeddings=True,
+            )
+            vectors = np.asarray(encoded, dtype=np.float32)
+            if vectors.ndim != 2 or vectors.shape != (len(texts), self.vector_dim):
+                raise ValueError(
+                    f"Embedding batch has shape {vectors.shape}; expected "
+                    f"({len(texts)}, {self.vector_dim})."
                 )
-                embeddings = response.embeddings if response else None
-                if embeddings and len(embeddings) == len(texts):
-                    vectors = [self._fit_vector(list(item.values)) for item in embeddings]
-                    if all(any(value != 0.0 for value in vector) for vector in vectors):
-                        return vectors
-                raise RuntimeError("Embedding provider returned an incomplete or empty vector batch.")
-            except Exception as exc:
-                status_code = getattr(exc, "status_code", None)
-                if status_code is None:
-                    status_code = getattr(exc, "code", None)
-                logger.warning(
-                    "Gemini embedding request failed on attempt %s (%s, status=%s)",
-                    attempt + 1,
-                    type(exc).__name__,
-                    status_code,
-                )
-                if attempt + 1 < retries:
-                    time.sleep(0.2 * (attempt + 1))
-
-        raise RuntimeError("Gemini embedding request failed after retries.")
+            if not np.isfinite(vectors).all():
+                raise ValueError("Embedding model returned non-finite values.")
+            return [self._fit_vector(vector) for vector in vectors]
+        except Exception:
+            logger.exception(
+                "Local embedding generation failed (model=%s, device=%s).",
+                self.embedding_model_name,
+                self.embedding_device,
+            )
+            raise
 
     def _get_embedding(self, text_input: str) -> List[float]:
         if not text_input.strip():
             return [0.0] * self.vector_dim
         try:
             return self._get_embeddings([text_input])[0]
-        except RuntimeError as exc:
-            logger.warning("Query embedding unavailable (%s)", type(exc).__name__)
+        except Exception as exc:
+            logger.warning("Local query embedding unavailable (%s). Using BM25 fallback.", type(exc).__name__)
             return [0.0] * self.vector_dim
 
     def health_status(self) -> Dict[str, Any]:
@@ -152,8 +134,10 @@ class RAGKnowledgeService:
             "collection": self.collection_name,
             "points_count": None,
             "vectors_count": None,
-            "embedding_provider": getattr(self, "embedding_provider", "api_key"),
-            "embedding_configured": bool(self.client),
+            "embedding_provider": getattr(self, "embedding_provider", "sentence-transformers"),
+            "embedding_model": getattr(self, "embedding_model_name", EMBEDDING_MODEL_NAME),
+            "embedding_dimension": getattr(self, "vector_dim", EMBEDDING_VECTOR_DIMENSION),
+            "embedding_configured": bool(getattr(self, "embedding_configured", True)),
         }
         if self.qdrant_configuration_incomplete:
             return {**base, "status": "misconfigured"}
@@ -236,6 +220,8 @@ class RAGKnowledgeService:
             sum(len(tokens) for tokens in token_sets.values()) / len(token_sets)
             if token_sets else 1.0
         )
+        bm25_k1 = 1.5
+        bm25_b = 0.75
         lexical_scores: Dict[str, float] = {}
         document_count = len(token_sets)
         for reference_id, tokens in token_sets.items():
@@ -251,11 +237,11 @@ class RAGKnowledgeService:
                     1 + (document_count - document_frequency[token] + 0.5)
                     / (document_frequency[token] + 0.5)
                 )
-                length_normalization = term_frequency + 1.2 * (
-                    1 - 0.75 + 0.75 * len(tokens) / max(average_length, 1)
+                length_normalization = term_frequency + bm25_k1 * (
+                    1 - bm25_b + bm25_b * len(tokens) / max(average_length, 1)
                 )
                 score += inverse_frequency * (
-                    term_frequency * 2.2 / length_normalization
+                    term_frequency * (bm25_k1 + 1) / length_normalization
                 )
             if score > 0:
                 lexical_scores[reference_id] = score
@@ -356,7 +342,7 @@ class RAGKnowledgeService:
                 "search_method": (
                     "hybrid" if reference_id in semantic_ranks and reference_id in lexical_ranks
                     else "semantic" if reference_id in semantic_ranks
-                    else "keyword"
+                    else "bm25"
                 ),
             })
             reranked.append(candidate)
