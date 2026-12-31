@@ -77,10 +77,26 @@ class RAGKnowledgeService:
             location = os.getenv("GOOGLE_CLOUD_LOCATION", "us-central1").strip()
             if not project:
                 raise ValueError("GOOGLE_CLOUD_PROJECT is required for Vertex AI embeddings.")
-            return genai.Client(vertexai=True, project=project, location=location)
+            return genai.Client(
+                vertexai=True,
+                project=project,
+                location=location,
+                http_options=types.HttpOptions(
+                    timeout=120_000,
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
+            )
         if self.embedding_provider not in {"api_key", "google"}:
             raise ValueError("GEMINI_EMBEDDING_PROVIDER must be 'api_key' or 'vertexai'.")
-        return genai.Client(api_key=google_key) if google_key else None
+        if not google_key:
+            return None
+        return genai.Client(
+            api_key=google_key,
+            http_options=types.HttpOptions(
+                timeout=120_000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
 
     def _fit_vector(self, values: List[float]) -> List[float]:
         vector = list(values[:self.vector_dim])
@@ -88,7 +104,7 @@ class RAGKnowledgeService:
             vector.extend([0.0] * (self.vector_dim - len(vector)))
         return vector
 
-    def _get_embeddings(self, texts: List[str], retries: int = 2) -> List[List[float]]:
+    def _get_embeddings(self, texts: List[str], retries: int = 1) -> List[List[float]]:
         if not self.has_api_key or not self.client:
             raise RuntimeError("Gemini embeddings are not configured.")
         if not texts or any(not item.strip() for item in texts):
