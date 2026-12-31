@@ -26,7 +26,7 @@ Set these GitHub repository **Actions variables** (not secrets):
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Full Workload Identity Provider resource name |
 | `GCP_DEPLOYER_SERVICE_ACCOUNT` | Email of the GitHub deployer service account |
 | `GCP_RUNTIME_SERVICE_ACCOUNT` | Email of the backend runtime service account |
-| | `GOOGLE_CLIENT_ID` | Public OAuth web client ID used by the frontend build |
+| `GOOGLE_CLIENT_ID` | Public OAuth web client ID used by the frontend build |
 
 The workflow resolves the backend Cloud Run URL directly after deployment; no
 `GCP_BACKEND_URL` variable is required. The backend runtime service account must
