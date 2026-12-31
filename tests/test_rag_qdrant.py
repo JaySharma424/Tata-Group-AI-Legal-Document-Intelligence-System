@@ -95,6 +95,9 @@ def test_qdrant_sync_creates_collection_and_upserts_idempotently(monkeypatch):
     second_sync = service.sync_knowledge_base_to_qdrant()
 
     assert first_sync["upserted_points"] == 1
+    assert first_sync["embedding_model"] == "sentence-transformers/all-MiniLM-L6-v2"
+    assert first_sync["embedding_dimension"] == 384
+    assert first_sync["collection"] == "test-legal-policies"
     assert second_sync["upserted_points"] == 1
     assert first_ids == set(service.qdrant.points)
     assert service.qdrant.points[next(iter(first_ids))].payload["ref"] == "POLICY-001"
