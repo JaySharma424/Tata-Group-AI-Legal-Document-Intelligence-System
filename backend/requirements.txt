@@ -52,5 +52,8 @@ ragas
 datasets
 langchain-community
 
+# Local semantic embeddings (MiniLM-L6-v2, 384 dimensions)
+sentence-transformers>=3.4.1
+
 # V2 Architecture: Background processing, semantic chunking & hybrid OCR
 scikit-learn
