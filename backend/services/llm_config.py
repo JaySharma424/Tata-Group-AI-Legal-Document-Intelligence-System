@@ -300,11 +300,26 @@ def set_global_default_from_business_unit(business_unit: str) -> dict:
     )
 
 
-def create_chat_model(provider: str, model: str, api_key: str, *, temperature: float = 0):
+def create_chat_model(
+    provider: str,
+    model: str,
+    api_key: str,
+    *,
+    temperature: float = 0,
+    max_completion_tokens: int | None = None,
+):
     normalized_provider = provider.strip().lower()
     if normalized_provider == "nvidia":
         from langchain_nvidia_ai_endpoints import ChatNVIDIA
-        return ChatNVIDIA(model=model, api_key=api_key, temperature=temperature, timeout=180)
+        model_options = {
+            "model": model,
+            "api_key": api_key,
+            "temperature": temperature,
+            "timeout": 180,
+        }
+        if max_completion_tokens is not None:
+            model_options["max_completion_tokens"] = max_completion_tokens
+        return ChatNVIDIA(**model_options)
     if normalized_provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
         return ChatGoogleGenerativeAI(model=model, api_key=api_key, temperature=temperature, max_retries=1, timeout=45)
