@@ -776,12 +776,11 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
         }])
 
     class FakeReasoningModel:
-        def with_structured_output(self, schema):
-            reasoning_call["structured_schema"] = schema
-            return self
-
-        def invoke(self, _prompt):
-            return {"analyses": json.loads(FakeReasoningResponse.content)}
+        def invoke(self, prompt):
+            reasoning_call["prompt"] = prompt
+            return SimpleNamespace(content=json.dumps({
+                "analyses": json.loads(FakeReasoningResponse.content)
+            }))
 
     def fake_create_chat_model(provider, model, api_key, **kwargs):
         reasoning_call.update({
@@ -877,7 +876,7 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
     assert reasoning_call["model"] == "nvidia/nemotron-test"
     assert reasoning_call["api_key"] == api_key
     assert reasoning_call["max_completion_tokens"] == 6144
-    assert reasoning_call["structured_schema"]["required"] == ["analyses"]
+    assert "Return exactly one JSON object" in reasoning_call["prompt"]
 
     class BackgroundTasks:
         def __init__(self):
