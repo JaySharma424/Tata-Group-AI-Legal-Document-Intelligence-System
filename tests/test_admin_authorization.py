@@ -381,6 +381,18 @@ def test_llm_config_never_returns_key_material(monkeypatch):
             "is_active": True,
         }],
     )
+    monkeypatch.setattr(admin_routes, "get_llm_config", lambda _business_unit: {
+        "provider": "gemini",
+        "llm_model": "gemini-test",
+        "is_configured": True,
+        "config_source": "admin_override",
+    })
+    monkeypatch.setattr(admin_routes, "get_gcp_default_llm_config", lambda: {
+        "provider": "gemini",
+        "llm_model": "gemini-default-test",
+        "api_key": "",
+        "is_configured": False,
+    })
     monkeypatch.setattr(
         admin_routes,
         "update_business_unit_llm_config",
