@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 import asyncio
 import io
+import json
 import sys
 
 import pytest
@@ -858,6 +859,9 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
         document_category="Vendor Agreement",
         confidentiality_level="Confidential",
         review_priority="High",
+        document_type="MSA",
+        counterparty="Vendor Ltd",
+        jurisdiction="India",
         current_user=user,
         db=db,
     ))
