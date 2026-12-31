@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import re
+import numpy as np
 from types import SimpleNamespace
 
 import docx
@@ -34,7 +35,7 @@ class FakeQdrant:
         )
 
     def create_collection(self, collection_name, vectors_config):
-        assert vectors_config.size == 768
+        assert vectors_config.size == 384
         self.collection_names.add(collection_name)
 
     def get_collection(self, collection_name):
@@ -42,7 +43,7 @@ class FakeQdrant:
         return SimpleNamespace(
             config=SimpleNamespace(
                 params=SimpleNamespace(
-                    vectors=VectorParams(size=768, distance=Distance.COSINE)
+                    vectors=VectorParams(size=384, distance=Distance.COSINE)
                 )
             )
         )
@@ -66,7 +67,7 @@ def test_static_policy_files_load_structured_references():
 def test_qdrant_sync_creates_collection_and_upserts_idempotently(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
     service.collection_name = "test-legal-policies"
-    service.vector_dim = 768
+    service.vector_dim = 384
     service.qdrant_configured = True
     service.qdrant = FakeQdrant()
     policy = {
@@ -85,7 +86,7 @@ def test_qdrant_sync_creates_collection_and_upserts_idempotently(monkeypatch):
     monkeypatch.setattr(
         service,
         "_get_embeddings",
-        lambda texts: [[0.1] * 768 for _ in texts],
+        lambda texts: [[0.1] * 384 for _ in texts],
     )
 
     first_sync = service.sync_knowledge_base_to_qdrant()
@@ -98,32 +99,48 @@ def test_qdrant_sync_creates_collection_and_upserts_idempotently(monkeypatch):
     assert service.qdrant.points[next(iter(first_ids))].payload["ref"] == "POLICY-001"
 
 
-def test_vertex_embedding_client_uses_project_identity(monkeypatch):
+def test_local_minilm_embedding_model_returns_normalized_384d_vectors(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
-    expected_client = object()
-    monkeypatch.setenv("GEMINI_EMBEDDING_PROVIDER", "vertexai")
-    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "legal-project")
-    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "us-central1")
+    service.vector_dim = 384
+    service.embedding_model_name = "sentence-transformers/all-MiniLM-L6-v2"
+    service.embedding_device = "cpu"
+    captured = {}
+
+    class FakeModel:
+        def encode(self, texts, **kwargs):
+            captured["texts"] = texts
+            captured["kwargs"] = kwargs
+            return np.ones((len(texts), 384), dtype=np.float32)
+
     monkeypatch.setattr(
-        "backend.services.rag_service.genai.Client",
-        lambda **kwargs: (kwargs, expected_client),
+        "backend.services.rag_service._load_local_embedding_model",
+        lambda model_name, device: (
+            captured.update({"model_name": model_name, "device": device}) or FakeModel()
+        ),
     )
 
-    client_options, client = service._create_embedding_client("ignored-api-key")
+    embeddings = service._get_embeddings(["liability cap", "data retention"])
 
-    assert client is expected_client
-    assert client_options["vertexai"] is True
-    assert client_options["project"] == "legal-project"
-    assert client_options["location"] == "us-central1"
-    assert client_options["http_options"].timeout == 120_000
-    assert client_options["http_options"].retry_options.attempts == 1
+    assert captured["model_name"] == "sentence-transformers/all-MiniLM-L6-v2"
+    assert captured["device"] == "cpu"
+    assert captured["kwargs"]["normalize_embeddings"] is True
+    assert captured["kwargs"]["show_progress_bar"] is False
+    assert len(embeddings) == 2
+    assert all(len(vector) == 384 for vector in embeddings)
+
+
+def test_local_embedding_validation_rejects_wrong_vector_dimension():
+    service = object.__new__(RAGKnowledgeService)
+    service.vector_dim = 384
+
+    with pytest.raises(ValueError, match="expected 384"):
+        service._fit_vector([0.1] * 768)
+
 
 
 def test_lexical_fallback_retrieves_policy_without_qdrant(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
-    service.vector_dim = 768
-    service.has_api_key = False
-    service.client = None
+    service.vector_dim = 384
     service.qdrant_configured = False
     service.qdrant = None
     policy = {
@@ -179,20 +196,18 @@ def test_hybrid_search_uses_keyword_match_and_reranks_candidates(monkeypatch):
         },
     ]
     monkeypatch.setattr(service, "_load_knowledge_records", lambda: policies)
-    monkeypatch.setattr(service, "_get_embedding", lambda _query: [0.0] * 768)
+    monkeypatch.setattr(service, "_get_embedding", lambda _query: [0.0] * 384)
 
     results = service.hybrid_search("data retention period and deletion", top_k=2)
 
     assert results[0]["ref"] == "POLICY-RETENTION"
-    assert results[0]["search_method"] == "keyword"
+    assert results[0]["search_method"] == "bm25"
     assert results[0]["keyword_score"] == 1.0
     assert results[0]["rerank_score"] == results[0]["score"]
 
 
 def test_semantic_search_combines_keyword_and_vector_ranks(monkeypatch):
     service = object.__new__(RAGKnowledgeService)
-    service.has_api_key = True
-    service.client = object()
     service.qdrant_configured = True
     service.collection_name = "test-policies"
     policies = [
@@ -234,7 +249,7 @@ def test_semantic_search_combines_keyword_and_vector_ranks(monkeypatch):
         }),
     ])
     monkeypatch.setattr(service, "_load_knowledge_records", lambda: policies)
-    monkeypatch.setattr(service, "_get_embedding", lambda _query: [0.1] * 768)
+    monkeypatch.setattr(service, "_get_embedding", lambda _query: [0.1] * 384)
 
     results = service.semantic_search("data retention period and deletion", top_k=2)
 
@@ -527,32 +542,6 @@ def test_pipeline_telemetry_aggregates_node_runs_and_failures():
         "failures": 1,
         "average_duration_ms": 24,
     }]
-
-
-
-def test_gemini_embedding_client_uses_dedicated_gcp_key_with_bounded_retries(monkeypatch):
-    service = object.__new__(RAGKnowledgeService)
-    captured = {}
-    expected_client = object()
-    monkeypatch.setenv("GEMINI_EMBEDDING_PROVIDER", "api_key")
-    monkeypatch.setenv("GEMINI_API_KEY", "gcp-gemini-secret")
-    monkeypatch.setattr(
-        "backend.services.rag_service.genai.Client",
-        lambda **kwargs: captured.update(kwargs) or expected_client,
-    )
-
-    client = service._create_embedding_client("gcp-gemini-secret")
-
-    assert client is expected_client
-    assert captured["api_key"] == "gcp-gemini-secret"
-    assert captured["http_options"].timeout == 120_000
-    assert captured["http_options"].retry_options.attempts == 1
-
-
-def test_embedding_requests_do_not_add_a_second_retry_layer_by_default():
-    import inspect
-
-    assert inspect.signature(RAGKnowledgeService._get_embeddings).parameters["retries"].default == 1
 
 
 
