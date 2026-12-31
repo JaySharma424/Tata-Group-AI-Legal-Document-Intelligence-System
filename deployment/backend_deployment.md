@@ -80,16 +80,15 @@ contains URL-reserved characters, URL-encode them in `DATABASE_URL`.
 
 For GitHub Actions deployments, grant the deployer service account
 `tata-ai-deployer@$PROJECT_ID.iam.gserviceaccount.com` the **Secret Manager Viewer**
-role (`roles/secretmanager.viewer`) on `DATABASE_URL`, `QDRANT_URL`, and
-`QDRANT_API_KEY` so it can inspect the references used by the Qdrant reindex job.
-Grant the same role on `GEMINI_API_KEY` only if the optional Gemini fallback is
-configured and attached. The Cloud Run runtime service account
+role (`roles/secretmanager.viewer`) on `DATABASE_URL`, `QDRANT_URL`,
+`QDRANT_API_KEY`, and `GEMINI_API_KEY` so it can inspect the references used by
+the backend deployment and Qdrant reindex job. The Cloud Run runtime service account
 above separately needs **Secret Manager Secret Accessor**
 (`roles/secretmanager.secretAccessor`) on the same secret to read its value at
 runtime. Do not grant the deployer account Secret Accessor merely to deploy.
 
 In Google Cloud Console, open **Secret Manager → each required secret → Permissions** and add:
-- `tata-ai-deployer@$PROJECT_ID.iam.gserviceaccount.com` as **Secret Manager Viewer** on `DATABASE_URL`, `QDRANT_URL`, and `QDRANT_API_KEY` (and `GEMINI_API_KEY` only if used).
+- `tata-ai-deployer@$PROJECT_ID.iam.gserviceaccount.com` as **Secret Manager Viewer** on `DATABASE_URL`, `QDRANT_URL`, `QDRANT_API_KEY`, and `GEMINI_API_KEY`.
 - `tata-ai-cloudrun@$PROJECT_ID.iam.gserviceaccount.com` as **Secret Manager Secret Accessor** on `DATABASE_URL`, `QDRANT_URL`, and `QDRANT_API_KEY` (and other secrets the service uses).
 
 The deployment workflow only checks metadata access; it does not attempt to
