@@ -152,7 +152,7 @@ def update_business_unit_llm_config(
         row = (
             db.query(BusinessUnitLLMConfigModel)
             .filter(
-                BusinessUnitLLMConfigModel.business_unit == business_unit,
+                _business_unit_filter(business_unit),
                 BusinessUnitLLMConfigModel.provider == normalized_provider,
             )
             .first()
@@ -175,7 +175,7 @@ def update_business_unit_llm_config(
 
         for configured_provider in (
             db.query(BusinessUnitLLMConfigModel)
-            .filter(BusinessUnitLLMConfigModel.business_unit == business_unit)
+            .filter(_business_unit_filter(business_unit))
             .all()
         ):
             configured_provider.is_active = False
@@ -213,7 +213,7 @@ def use_gcp_default_for_business_unit(business_unit: str) -> dict:
     try:
         rows = (
             db.query(BusinessUnitLLMConfigModel)
-            .filter(BusinessUnitLLMConfigModel.business_unit == business_unit)
+            .filter(_business_unit_filter(business_unit))
             .all()
         )
         for row in rows:
@@ -274,7 +274,7 @@ def get_llm_config(business_unit: str | None = None):
             config = (
                 db.query(BusinessUnitLLMConfigModel)
                 .filter(
-                    BusinessUnitLLMConfigModel.business_unit == business_unit,
+                    _business_unit_filter(business_unit),
                     BusinessUnitLLMConfigModel.is_active.is_(True),
                 )
                 .first()
