@@ -549,9 +549,9 @@ class RAGKnowledgeService:
 
         return {
             "collection": self.collection_name,
-            "embedding_provider": self.embedding_provider,
-            "embedding_model": self.embedding_model_name,
-            "embedding_dimension": self.vector_dim,
+            "embedding_provider": getattr(self, "embedding_provider", "sentence-transformers"),
+            "embedding_model": getattr(self, "embedding_model_name", EMBEDDING_MODEL_NAME),
+            "embedding_dimension": getattr(self, "vector_dim", EMBEDDING_VECTOR_DIMENSION),
             "source_records": len(records),
             "embedding_chunks": len(chunks),
             "upserted_points": upserted,
