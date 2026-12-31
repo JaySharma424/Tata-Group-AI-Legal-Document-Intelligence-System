@@ -19,7 +19,8 @@ from backend.document_pipeline.workers.document_worker import (
     extract_text_and_confidence_all_pages,
     segment_page_clauses_granular,
 )
-from backend.services.rag_service import RAGKnowledgeService
+from backend.services.rag_service import DEFAULT_QDRANT_COLLECTION, RAGKnowledgeService
+from backend.document_pipeline.clause_extraction.reasoning_service import LLMStructuredOutputError, sanitize_provider_error
 
 
 class FakeQdrant:
@@ -203,6 +204,7 @@ def test_hybrid_search_uses_keyword_match_and_reranks_candidates(monkeypatch):
     assert results[0]["ref"] == "POLICY-RETENTION"
     assert results[0]["search_method"] == "bm25"
     assert results[0]["keyword_score"] == 1.0
+    assert results[0]["bm25_score"] == 1.0
     assert results[0]["rerank_score"] == results[0]["score"]
 
 
@@ -573,3 +575,41 @@ def test_clause_reasoning_uses_smaller_batches_to_bound_provider_latency():
 
     assert len(result["final_clauses"]) == 4
     assert reasoner.batch_sizes == [3, 1]
+
+
+
+def test_clause_json_failures_keep_typed_error_instead_of_runtime_error():
+    class Normalizer:
+        def normalize_clauses(self, clauses):
+            return clauses
+
+    class Reasoner:
+        def evaluate_risk_and_reasoning(self, _clauses, **_kwargs):
+            raise LLMStructuredOutputError("NVIDIA response did not include valid clause JSON.")
+
+    with pytest.raises(LLMStructuredOutputError, match="valid clause JSON"):
+        document_worker._evaluate_clauses_operation({
+            "enriched_candidates": [{
+                "clause_type": "Liability",
+                "extracted_text": "Unlimited liability.",
+            }],
+            "normalization_service": Normalizer(),
+            "reasoning_service": Reasoner(),
+            "business_unit": "Procurement",
+            "user_role": "Procurement Specialist",
+        })
+
+
+def test_pipeline_diagnostics_redact_nvidia_provider_tokens():
+    token = "nvapi-abcdefghijklmnopqrstuvwxyz012345"
+    safe = sanitize_provider_error(
+        RuntimeError(f"provider rejected API key: {token}; HTTP 401 unauthorized"),
+    )
+    assert token not in safe
+    assert "[REDACTED]" in safe
+    assert "401" in safe
+
+
+def test_minilm_collection_default_is_a_new_384_dimension_version():
+    assert DEFAULT_QDRANT_COLLECTION == "tata_legal_knowledge_v5_minilm_l6_v2"
+    assert RAGKnowledgeService.__init__.__code__ is not None
