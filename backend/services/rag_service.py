@@ -22,7 +22,6 @@ from sqlalchemy import text
 
 from backend.database import Base, SessionLocal, engine
 from backend.models import KnowledgeBaseModel
-from backend.services.llm_config import get_llm_config
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +40,11 @@ class RAGKnowledgeService:
         except Exception as exc:
             logger.warning("Knowledge base schema check failed (%s)", type(exc).__name__)
 
-        google_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        config = get_llm_config()
-        db_key = config.get("api_key", "")
-        if db_key and not any(db_key.startswith(prefix) for prefix in ("nvapi-", "sk-", "gsk_")):
-            google_key = db_key
+        # Embeddings use the dedicated GCP Gemini secret, never the active
+        # business-unit reasoning provider key (which may be an NVIDIA key).
+        google_key = (
+            os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+        ).strip()
 
         try:
             self.client = self._create_embedding_client(google_key)
