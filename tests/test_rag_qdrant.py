@@ -861,3 +861,29 @@ def test_clause_reasoning_falls_back_to_single_clauses_after_empty_batch():
 
     assert len(result["final_clauses"]) == 4
     assert reasoner.calls == [4, 1, 1, 1, 1]
+
+
+def test_empty_nvidia_final_answer_is_structured_output_error(monkeypatch):
+    monkeypatch.setattr(reasoning_service_module, "get_llm_config", lambda _unit: {
+        "provider": "nvidia",
+        "llm_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "api_key": "test-nvidia-key",
+        "is_configured": True,
+    })
+    captured = {}
+    def empty_answer(_model, _api_key, _prompt, *, max_tokens, timeout_seconds):
+        captured.update({"max_tokens": max_tokens, "timeout_seconds": timeout_seconds})
+        return ""
+    monkeypatch.setattr(reasoning_service_module, "invoke_nvidia_chat_completion", empty_answer)
+
+    with pytest.raises(LLMStructuredOutputError, match="0 valid clause analyses"):
+        LegalReasoningService().evaluate_risk_and_reasoning(
+            [{
+                "clause_type": "Liability",
+                "extracted_text": "Supplier accepts unlimited liability.",
+                "rag_reference_used": "MISSING-POLICY",
+            }],
+            business_unit="Enterprise Legal",
+        )
+
+    assert captured == {"max_tokens": 2048, "timeout_seconds": 30}
