@@ -41,6 +41,32 @@ async def submit_review(
         raise HTTPException(status_code=403, detail="This document belongs to another business unit.")
 
     action_value = payload.action.value.upper()
+    if (doc.review_status or "").startswith("ADMIN_") and not check_is_admin(current_user):
+        raise HTTPException(
+            status_code=409,
+            detail="An administrator has already decided on this document.",
+        )
+
+    reviewer_roles = {
+        "Admin", "General Counsel", "Senior Reviewer",
+        "Compliance Officer", "Procurement Specialist", "Legal Analyst",
+    }
+    if action_value in {"APPROVED", "REJECTED"} and not check_is_admin(current_user):
+        if current_user.role not in reviewer_roles:
+            raise HTTPException(
+                status_code=403,
+                detail="Your role is not authorized to finalize this document review.",
+            )
+
+    if action_value == "APPROVED":
+        doc.review_status = "ACCEPT"
+    elif action_value == "REJECTED":
+        doc.review_status = "REJECT"
+    elif action_value == "ESCALATE":
+        doc.review_status = "ESCALATE"
+        doc.requires_manual_review = True
+        doc.review_priority = "HIGH"
+
     db_audit = AuditLogModel(
         job_id=payload.job_id,
         user_email=current_user.email,
