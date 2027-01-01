@@ -72,6 +72,7 @@ def test_owner_can_approve_allowlisted_email_as_a_normal_user(monkeypatch):
         is_active=True,
         business_unit="Legal",
         last_login=None,
+        password="hashed-test-password",
     )
 
     class Query:
@@ -195,7 +196,7 @@ def test_password_login_rejects_a_mismatched_business_unit(monkeypatch):
 
     with pytest.raises(HTTPException) as error:
         asyncio.run(auth.login(
-            SimpleNamespace(username=user.email, password="password"),
+            user_credentials=SimpleNamespace(username=user.email, password="password"),
             business_unit="Procurement",
             db=Database(),
         ))
@@ -228,7 +229,7 @@ def test_password_login_rejects_pending_registration(monkeypatch):
 
     with pytest.raises(HTTPException) as error:
         asyncio.run(auth.login(
-            SimpleNamespace(username=user.email, password="password"),
+            user_credentials=SimpleNamespace(username=user.email, password="password"),
             business_unit="Legal",
             db=Database(),
         ))
