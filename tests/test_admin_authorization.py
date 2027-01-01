@@ -798,13 +798,14 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
             "provider": provider, "model": model, "api_key": key,
         }),
     )
-    def fake_invoke_nvidia_chat_completion(model, api_key, prompt, *, max_tokens):
+    def fake_invoke_nvidia_chat_completion(model, api_key, prompt, *, max_tokens, timeout_seconds):
         reasoning_call.update({
             "provider": "nvidia",
             "model": model,
             "api_key": api_key,
             "prompt": prompt,
             "max_tokens": max_tokens,
+            "timeout_seconds": timeout_seconds,
         })
         return json.dumps({"analyses": json.loads(FakeReasoningResponse.content)})
 
@@ -885,7 +886,8 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
     assert reasoning_call["provider"] == "nvidia"
     assert reasoning_call["model"] == "nvidia/nemotron-test"
     assert reasoning_call["api_key"] == api_key
-    assert reasoning_call["max_tokens"] == 6144
+    assert reasoning_call["max_tokens"] == 2048
+    assert reasoning_call["timeout_seconds"] == 30
     assert "Return exactly one JSON object" in reasoning_call["prompt"]
 
     class BackgroundTasks:
@@ -1263,5 +1265,32 @@ def test_nvidia_direct_completion_disables_nemotron_thinking(monkeypatch):
     assert captured["client"]["base_url"] == "https://integrate.api.nvidia.com/v1"
     assert captured["client"]["api_key"] == "test-nvidia-key"
     assert captured["max_tokens"] == 6144
+    assert captured["client"]["timeout"] == 75.0
+    assert captured["client"]["max_retries"] == 0
     assert captured["stream"] is False
     assert captured["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
+
+
+def test_nvidia_empty_final_content_returns_empty_for_clause_fallback(monkeypatch):
+    class FakeCompletions:
+        def create(self, **_kwargs):
+            return SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(content=None, reasoning_content="internal reasoning only"),
+                finish_reason="stop",
+            )])
+
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=FakeCompletions())
+    )
+    fake_openai = SimpleNamespace(OpenAI=lambda **_kwargs: fake_client)
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+    result = llm_config.invoke_nvidia_chat_completion(
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "test-nvidia-key",
+        "Return JSON only.",
+        max_tokens=2048,
+        timeout_seconds=30,
+    )
+
+    assert result == ""

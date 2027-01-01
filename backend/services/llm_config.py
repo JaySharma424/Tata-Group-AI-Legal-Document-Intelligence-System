@@ -306,6 +306,7 @@ def invoke_nvidia_chat_completion(
     prompt: str,
     *,
     max_tokens: int = 6144,
+    timeout_seconds: int = 75,
 ) -> str:
     """Call NVIDIA's OpenAI-compatible endpoint with Nemotron thinking disabled.
 
@@ -318,8 +319,8 @@ def invoke_nvidia_chat_completion(
     client = OpenAI(
         base_url="https://integrate.api.nvidia.com/v1",
         api_key=api_key,
-        timeout=180.0,
-        max_retries=1,
+        timeout=float(timeout_seconds),
+        max_retries=0,
     )
     completion = client.chat.completions.create(
         model=model,
@@ -330,20 +331,12 @@ def invoke_nvidia_chat_completion(
         extra_body={"chat_template_kwargs": {"enable_thinking": False}},
     )
     if not completion.choices:
-        raise RuntimeError("NVIDIA returned no completion choices.")
+        # Treat an empty model answer as a structured-output failure at the
+        # reasoning layer. That lets the worker retry the batch as smaller
+        # clause requests instead of classifying it as a transport failure.
+        return ""
     message = completion.choices[0].message
-    content = (getattr(message, "content", None) or "").strip()
-    if not content:
-        finish_reason = getattr(completion.choices[0], "finish_reason", None)
-        reasoning = getattr(message, "reasoning_content", None)
-        reasoning_note = (
-            f" The provider returned {len(reasoning)} reasoning characters but no final content."
-            if isinstance(reasoning, str) and reasoning else ""
-        )
-        raise RuntimeError(
-            f"NVIDIA returned an empty final answer (finish_reason={finish_reason}).{reasoning_note}"
-        )
-    return content
+    return (getattr(message, "content", None) or "").strip()
 
 
 def create_chat_model(

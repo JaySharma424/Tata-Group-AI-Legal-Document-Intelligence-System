@@ -581,7 +581,7 @@ def test_clause_reasoning_uses_smaller_batches_to_bound_provider_latency():
     })
 
     assert len(result["final_clauses"]) == 4
-    assert reasoner.batch_sizes == [3, 1]
+    assert reasoner.batch_sizes == [4]
 
 
 
@@ -740,13 +740,14 @@ def test_nvidia_clause_reasoning_uses_plain_chat_json_and_output_token_budget(mo
                 "proposed_redline": "The Supplier's aggregate liability shall be capped at 100% of annual fees.",
             }]}))
 
-    def fake_invoke_nvidia(model, api_key, prompt, *, max_tokens):
+    def fake_invoke_nvidia(model, api_key, prompt, *, max_tokens, timeout_seconds):
         captured.update({
             "provider": "nvidia",
             "model": model,
             "api_key": api_key,
             "prompt": prompt,
             "max_tokens": max_tokens,
+            "timeout_seconds": timeout_seconds,
         })
         return json.dumps({"analyses": [{
             "clause_type": "Liability",
@@ -791,7 +792,8 @@ def test_nvidia_clause_reasoning_uses_plain_chat_json_and_output_token_budget(mo
     assert result[0]["rag_reference_used"] == "POLICY-LIAB-001"
     assert captured["provider"] == "nvidia"
     assert captured["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
-    assert captured["max_tokens"] == 6144
+    assert captured["max_tokens"] == 2048
+    assert captured["timeout_seconds"] == 30
     assert "Return exactly one JSON object" in captured["prompt"]
     assert "with_structured_output" not in captured["prompt"]
 
@@ -827,3 +829,108 @@ def test_nvidia_admin_connection_test_uses_plain_chat_completion(monkeypatch):
     assert captured["api_key"] == "test-key"
     assert captured["max_tokens"] == 64
     assert "exactly the uppercase token OK" in captured["prompt"]
+
+
+def test_clause_reasoning_falls_back_to_single_clauses_after_empty_batch():
+    class Normalizer:
+        def normalize_clauses(self, clauses):
+            return clauses
+
+    class Reasoner:
+        def __init__(self):
+            self.calls = []
+
+        def evaluate_risk_and_reasoning(self, clauses, **_kwargs):
+            self.calls.append(len(clauses))
+            if len(clauses) > 1:
+                raise LLMStructuredOutputError("NVIDIA returned an empty final answer.")
+            return [{**clauses[0], "risk_level": "HIGH"}]
+
+    reasoner = Reasoner()
+    clauses = [
+        {"clause_type": f"Clause {index}", "extracted_text": f"Text {index}"}
+        for index in range(4)
+    ]
+    result = document_worker._evaluate_clauses_operation({
+        "enriched_candidates": clauses,
+        "normalization_service": Normalizer(),
+        "reasoning_service": reasoner,
+        "business_unit": "Enterprise Legal",
+        "user_role": "Admin",
+    })
+
+    assert len(result["final_clauses"]) == 4
+    assert reasoner.calls == [4, 1, 1, 1, 1]
+
+
+def test_empty_nvidia_final_answer_is_structured_output_error(monkeypatch):
+    monkeypatch.setattr(reasoning_service_module, "get_llm_config", lambda _unit: {
+        "provider": "nvidia",
+        "llm_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "api_key": "test-nvidia-key",
+        "is_configured": True,
+    })
+    captured = {}
+    def empty_answer(_model, _api_key, _prompt, *, max_tokens, timeout_seconds):
+        captured.update({"max_tokens": max_tokens, "timeout_seconds": timeout_seconds})
+        return ""
+    monkeypatch.setattr(reasoning_service_module, "invoke_nvidia_chat_completion", empty_answer)
+
+    with pytest.raises(LLMStructuredOutputError, match="0 valid clause analyses"):
+        LegalReasoningService().evaluate_risk_and_reasoning(
+            [{
+                "clause_type": "Liability",
+                "extracted_text": "Supplier accepts unlimited liability.",
+                "rag_reference_used": "MISSING-POLICY",
+            }],
+            business_unit="Enterprise Legal",
+        )
+
+    assert captured == {"max_tokens": 2048, "timeout_seconds": 30}
+
+
+def test_reasoning_node_completion_preserves_latest_clause_progress(monkeypatch):
+    progress_event = SimpleNamespace(
+        step="REASONING_EVALUATION",
+        progress=94,
+        message="Evaluated 8 of 8 clause sections.",
+        payload=json.dumps({
+            "langgraph_node": "evaluate_clauses",
+            "status": "running",
+            "completed_clauses": 8,
+            "total_clauses": 8,
+        }),
+    )
+
+    class Query:
+        def filter(self, *_args):
+            return self
+
+        def order_by(self, *_args):
+            return self
+
+        def first(self):
+            return progress_event
+
+    db = SimpleNamespace(query=lambda *_args: Query())
+    published = []
+    monkeypatch.setattr(
+        document_worker,
+        "publish_pipeline_event",
+        lambda _db, *args: published.append(args),
+    )
+
+    result = document_worker._run_observed_node(
+        {"db": db, "job_id": "progress-job"},
+        "evaluate_clauses",
+        4,
+        "REASONING_EVALUATION",
+        80,
+        "Running legal reasoning and risk classification.",
+        lambda _state: {"final_clauses": [{"clause_type": "Liability"}]},
+    )
+
+    assert result["final_clauses"]
+    # Completion event must not reset the final clause progress to 80%.
+    assert published[-1][3] == 94
+    assert published[-1][4] == "Evaluated 8 of 8 clause sections."

@@ -257,11 +257,16 @@ Use null for proposed_redline only when the risk level is LOW. Return no comment
                 # Use the OpenAI-compatible chat-completions path with the strict
                 # JSON contract already included in the prompt, then validate the
                 # response locally before any clause is persisted.
+                # Bound batch calls, and give single-clause fallback calls a
+                # shorter deadline so a large agreement cannot remain stuck for
+                # many minutes after an empty or truncated batch response.
+                is_single_clause = len(normalized_clauses) == 1
                 response_text = invoke_nvidia_chat_completion(
                     selected_llm,
                     api_key,
                     prompt,
-                    max_tokens=6144,
+                    max_tokens=2048 if is_single_clause else min(8192, 2048 * len(normalized_clauses)),
+                    timeout_seconds=30 if is_single_clause else 75,
                 )
                 parsed = robust_json_harvester(response_text)
             else:

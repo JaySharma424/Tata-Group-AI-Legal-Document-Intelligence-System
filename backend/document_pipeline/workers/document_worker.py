@@ -283,6 +283,42 @@ def segment_page_clauses_granular(
 def rephrase_clause_for_policy_retrieval(header: str, text: str) -> str:
     return f"{header.strip()}\n{text.strip()}"[:1200]
 
+def _latest_observed_node_context(
+    db: Session,
+    job_id: str,
+    node_name: str,
+    default_progress: int,
+    default_message: str,
+) -> tuple[int, str]:
+    """Preserve the most recent sub-step progress for long-running nodes."""
+    if node_name != "evaluate_clauses":
+        return default_progress, default_message
+    try:
+        latest_event = (
+            db.query(PipelineEventModel)
+            .filter(PipelineEventModel.job_id == job_id)
+            .order_by(PipelineEventModel.id.desc())
+            .first()
+        )
+        if not latest_event or latest_event.step != "REASONING_EVALUATION":
+            return default_progress, default_message
+        payload = json.loads(latest_event.payload or "{}")
+        if payload.get("langgraph_node") != node_name:
+            return default_progress, default_message
+        if payload.get("status") not in {"running", "failed", "completed"}:
+            return default_progress, default_message
+        return int(latest_event.progress or default_progress), str(
+            latest_event.message or default_message
+        )
+    except Exception as exc:
+        logger.debug(
+            "Could not preserve latest progress for node %s (%s).",
+            node_name,
+            type(exc).__name__,
+        )
+        return default_progress, default_message
+
+
 def _run_observed_node(
     state: dict,
     node_name: str,
@@ -303,8 +339,11 @@ def _run_observed_node(
         result = operation(state)
     except Exception as exc:
         duration_ms = round((time.perf_counter() - started_at) * 1000)
+        event_progress, event_message = _latest_observed_node_context(
+            db, job_id, node_name, progress, message
+        )
         publish_pipeline_event(
-            db, job_id, stage, step_name, progress, message,
+            db, job_id, stage, step_name, event_progress, event_message,
             {
                 "langgraph_node": node_name,
                 "status": "failed",
@@ -330,7 +369,12 @@ def _run_observed_node(
     }
     if item_count is not None:
         payload["item_count"] = item_count
-    publish_pipeline_event(db, job_id, stage, step_name, progress, message, payload)
+    event_progress, event_message = _latest_observed_node_context(
+        db, job_id, node_name, progress, message
+    )
+    publish_pipeline_event(
+        db, job_id, stage, step_name, event_progress, event_message, payload
+    )
     return result
 
 def _extract_text_operation(state: dict) -> dict:
@@ -424,8 +468,9 @@ def _retrieve_policies_operation(state: dict) -> dict:
 def _evaluate_clauses_operation(state: dict) -> dict:
     normalized = state["normalization_service"].normalize_clauses(state["enriched_candidates"])
     final_clauses = []
-    # Smaller batches reduce provider latency and avoid long-running NIM requests.
-    batch_size = 3
+    # Larger bounded batches reduce the number of remote NIM round-trips.
+    # Individual fallback calls have a shorter provider timeout.
+    batch_size = 6
     for start in range(0, len(normalized), batch_size):
         batch = normalized[start:start + batch_size]
         try:
@@ -470,6 +515,23 @@ def _evaluate_clauses_operation(state: dict) -> dict:
                     )
                 evaluated.extend(single_result)
         final_clauses.extend(evaluated)
+        if state.get("db") is not None and state.get("job_id"):
+            completed = min(start + len(batch), len(normalized))
+            progress = 80 + round(14 * completed / max(len(normalized), 1))
+            publish_pipeline_event(
+                state["db"],
+                state["job_id"],
+                4,
+                "REASONING_EVALUATION",
+                progress,
+                f"Evaluated {completed} of {len(normalized)} clause sections.",
+                {
+                    "langgraph_node": "evaluate_clauses",
+                    "status": "running",
+                    "completed_clauses": completed,
+                    "total_clauses": len(normalized),
+                },
+            )
     return {"final_clauses": final_clauses}
 
 def _persist_results_operation(state: dict) -> dict:
