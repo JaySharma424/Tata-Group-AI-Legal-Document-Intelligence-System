@@ -884,7 +884,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
                       </button>
                     )}
                     <button
-                      onClick={() => void handleUserStatusChange(account)
+                      onClick={() => void handleUserStatusChange(account)}
                       disabled={userStatusUpdating !== null}
                       className={`rounded-lg border px-3 py-2 text-xs font-bold disabled:opacity-50 ${account.is_active ? 'border-rose-500/40 text-rose-300' : 'border-emerald-500/40 text-emerald-300'}`}
                     >
