@@ -740,13 +740,14 @@ def test_nvidia_clause_reasoning_uses_plain_chat_json_and_output_token_budget(mo
                 "proposed_redline": "The Supplier's aggregate liability shall be capped at 100% of annual fees.",
             }]}))
 
-    def fake_invoke_nvidia(model, api_key, prompt, *, max_tokens):
+    def fake_invoke_nvidia(model, api_key, prompt, *, max_tokens, timeout_seconds):
         captured.update({
             "provider": "nvidia",
             "model": model,
             "api_key": api_key,
             "prompt": prompt,
             "max_tokens": max_tokens,
+            "timeout_seconds": timeout_seconds,
         })
         return json.dumps({"analyses": [{
             "clause_type": "Liability",
