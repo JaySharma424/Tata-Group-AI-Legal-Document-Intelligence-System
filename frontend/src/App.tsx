@@ -67,6 +67,7 @@ function AuthenticatedApp() {
   const [showProfile, setShowProfile] = useState(false);
   const [editName, setEditName] = useState('');
   const [editPassword, setEditPassword] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
 
   const userEmail = (user?.email || 'user@tata.com').toLowerCase();
@@ -223,6 +224,7 @@ function AuthenticatedApp() {
   const openProfileModal = () => {
     setEditName(userName);
     setEditPassword('');
+    setCurrentPassword('');
     setShowProfile(true);
   };
 
@@ -236,8 +238,9 @@ function AuthenticatedApp() {
       full_name: editName
     };
 
-    if (editPassword.trim()) {
+    if (editPassword) {
       updatePayload.new_password = editPassword;
+      updatePayload.current_password = currentPassword;
     }
 
     try {
@@ -253,24 +256,18 @@ function AuthenticatedApp() {
 
       setUser(updatedUser);
       sessionStorage.setItem('user', JSON.stringify(updatedUser));
+      if (response.data?.access_token) {
+        sessionStorage.setItem('access_token', response.data.access_token);
+      }
+      setEditPassword('');
+      setCurrentPassword('');
       setShowProfile(false);
-      alert('Success: Database credentials updated securely!');
+      alert('Profile updated successfully.');
     } catch (error: any) {
       console.error('Profile update failed:', error);
       const detail = error.response?.data?.detail;
 
-      // Self-healing session fallback if DB re-initialized
-      const updatedUser = {
-        ...user,
-        full_name: editName,
-        name: editName
-      };
-
-      setUser(updatedUser);
-      sessionStorage.setItem('user', JSON.stringify(updatedUser));
-      setShowProfile(false);
-      
-      alert(detail ? `Notice: ${detail}. Profile updated for active session.` : 'Profile updated in active session!');
+      alert(detail || 'Profile update failed. Your saved profile was not changed.');
     } finally {
       setIsUpdating(false);
     }
@@ -411,6 +408,7 @@ function AuthenticatedApp() {
           ) : (
             <DocumentWorkspace
               selectedHistoryJobId={clickedJobId}
+              onActiveJobChange={(jobId) => setClickedJobId(jobId)}
               activeTab={workspaceTab}
               onActiveTabChange={(tab) => navigateToSection(
                 tab === 'ragas'
@@ -469,6 +467,22 @@ function AuthenticatedApp() {
                 />
               </div>
 
+              {editPassword && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">
+                    Current Password
+                  </label>
+                  <input
+                    type="password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    required
+                    autoComplete="current-password"
+                    className="w-full bg-[#001021] border border-[#002B49] rounded-xl p-2.5 text-sm text-white focus:border-[#00A3E0] outline-none"
+                    placeholder="Enter your current password"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1 flex items-center gap-1.5">
                   <Key className="w-3.5 h-3.5 text-[#00A3E0]" /> New Password (Optional)
