@@ -1,6 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { History, FileText, CheckCircle, XCircle, RefreshCw, AlertCircle } from 'lucide-react';
+import {
+  History,
+  FileText,
+  CheckCircle,
+  XCircle,
+  RefreshCw,
+  AlertCircle,
+  Search,
+  Clock3,
+} from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 
 interface HistoryItem {
@@ -16,139 +25,198 @@ interface SidebarProps {
   onSelectDocument?: (jobId: string) => void;
 }
 
+const formatTimestamp = (rawTs: string) => {
+  if (!rawTs) return 'Timestamp unavailable';
+  const date = new Date(rawTs);
+  if (Number.isNaN(date.getTime())) return 'Timestamp unavailable';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(date) + ' IST';
+};
+
+const getActionTone = (action: string) => {
+  const value = action.toUpperCase();
+  if (value.includes('ACCEPT') || value.includes('APPROV')) return 'accept';
+  if (value.includes('REJECT')) return 'reject';
+  if (value.includes('ESCALATE') || value.includes('MANUAL')) return 'review';
+  return 'pending';
+};
+
 export const DocumentHistorySidebar: React.FC<SidebarProps> = ({ onSelectDocument }) => {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
 
-  const fetchHistory = async () => {
+  const fetchHistory = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
-      const token = sessionStorage.getItem('access_token');
-      const response = await axios.get(`${API_BASE_URL}/review/history`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setHistory(response.data?.history || []);
-    } catch (error) {
-      console.error('Failed to load document history:', error);
+      const response = await axios.get(`${API_BASE_URL}/review/history`);
+      setHistory(Array.isArray(response.data?.history) ? response.data.history : []);
+    } catch (requestError) {
+      console.error('Failed to load document history:', requestError);
+      setError('History could not be loaded. Refresh to try again.');
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchHistory();
-
-    // Listen for instant updates when Accept/Reject/Upload happens
-    const handleAuditUpdate = () => fetchHistory();
-    window.addEventListener('audit_updated', handleAuditUpdate);
-
-    // 🚀 FIX: Hardcoded 5-second setInterval removed to stop log flooding
-
-    return () => {
-      window.removeEventListener('audit_updated', handleAuditUpdate);
-    };
   }, []);
 
-  // Helper to format ISO timestamps cleanly (e.g., Aug 11, 03:15 AM)
-  const formatTimestamp = (rawTs: string) => {
-    if (!rawTs) return 'Just now';
-    try {
-      const date = new Date(rawTs);
-      if (isNaN(date.getTime())) return rawTs;
-      return date.toLocaleDateString('en-IN', {
-        timeZone: 'Asia/Kolkata',
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-      }) + ', ' + date.toLocaleTimeString('en-IN', {
-        timeZone: 'Asia/Kolkata',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
-      }) + ' IST';
-    } catch {
-      return rawTs;
-    }
-  };
+  useEffect(() => {
+    void fetchHistory();
+    const handleAuditUpdate = () => void fetchHistory();
+    window.addEventListener('audit_updated', handleAuditUpdate);
+    return () => window.removeEventListener('audit_updated', handleAuditUpdate);
+  }, [fetchHistory]);
+
+  const filteredHistory = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return history;
+    return history.filter((item) =>
+      [item.file_name, item.document_id, item.action, item.reviewer_email]
+        .some((value) => (value || '').toLowerCase().includes(query))
+    );
+  }, [history, search]);
 
   return (
-    <aside className="w-72 bg-[#001021] border-r border-[#002B49] flex flex-col h-full text-slate-300 font-sans select-none shrink-0">
-      
-      {/* Sidebar Header */}
-      <div className="p-4 border-b border-[#002B49] flex items-center justify-between bg-[#001426]">
-        <div className="flex items-center gap-2">
-          <div className="p-1.5 bg-[#002B49] rounded-lg border border-[#004B87]">
-            <History className="w-4 h-4 text-[#00A3E0]" />
+    <aside
+      aria-label="Document review history"
+      className="w-72 bg-[#001021] border-r border-[#002B49] flex flex-col h-full text-slate-300 font-sans select-none shrink-0"
+    >
+      <div className="shrink-0 border-b border-[#002B49] bg-[#001426] p-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="rounded-lg border border-[#004B87] bg-[#002B49] p-1.5">
+              <History className="h-4 w-4 text-[#00A3E0]" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-xs font-black uppercase tracking-wider text-white">Tata Group</h2>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-[#00A3E0]">
+                Review history
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-xs font-black text-white tracking-wider uppercase">TATA GROUP</h2>
-            <p className="text-[10px] font-bold text-[#00A3E0] uppercase tracking-widest">Audit & History Archive</p>
-          </div>
+          <button
+            type="button"
+            onClick={() => void fetchHistory()}
+            disabled={loading}
+            aria-label="Refresh review history"
+            title="Refresh review history"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-transparent text-slate-400 transition-colors hover:border-[#d8c7a7] hover:bg-[#f8f6f1] hover:text-[#17364b] disabled:cursor-wait disabled:opacity-60"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+          </button>
         </div>
-        <button 
-          onClick={fetchHistory} 
-          className="p-1.5 hover:bg-[#002B49] text-slate-400 hover:text-[#00A3E0] rounded-lg transition-colors cursor-pointer"
-          title="Refresh History"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#00A3E0]' : ''}`} />
-        </button>
+        <label className="mt-3 flex items-center gap-2 rounded-xl border border-[#dce3e7] bg-white px-3 py-2 text-slate-500 focus-within:border-[#1d6b8b] focus-within:ring-2 focus-within:ring-[#1d6b8b]/15">
+          <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Find a document or decision"
+            aria-label="Search review history"
+            className="min-w-0 w-full bg-transparent text-xs text-[#172b3a] outline-none placeholder:text-slate-400"
+          />
+        </label>
+        <div className="mt-2 flex items-center justify-between text-[10px] text-slate-500">
+          <span>{filteredHistory.length} {filteredHistory.length === 1 ? 'record' : 'records'}</span>
+          <span className="inline-flex items-center gap-1">
+            <Clock3 className="h-3 w-3" aria-hidden="true" /> India Standard Time
+          </span>
+        </div>
       </div>
 
-      {/* History Items Container */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5 custom-scrollbar">
-        {history.length === 0 ? (
-          <div className="text-center py-10 px-4 space-y-2">
-            <FileText className="w-8 h-8 text-slate-600 mx-auto opacity-50" />
-            <p className="text-xs text-slate-400 font-bold">No Audit History</p>
-            <p className="text-[10px] text-slate-500">Processed contracts will log here automatically.</p>
+      <div className="custom-scrollbar flex-1 space-y-2.5 overflow-y-auto p-3">
+        {loading && history.length === 0 ? (
+          <div className="space-y-2" role="status" aria-live="polite">
+            {[0, 1, 2].map((item) => (
+              <div key={item} className="h-24 animate-pulse rounded-xl border border-[#e0e6e9] bg-white" />
+            ))}
+            <span className="sr-only">Loading review history</span>
+          </div>
+        ) : error ? (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-center">
+            <AlertCircle className="mx-auto h-6 w-6 text-rose-600" aria-hidden="true" />
+            <p className="mt-2 text-xs font-semibold text-rose-800">{error}</p>
+            <button
+              type="button"
+              onClick={() => void fetchHistory()}
+              className="mt-3 rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-bold text-rose-800 hover:bg-rose-100"
+            >
+              Retry loading history
+            </button>
+          </div>
+        ) : filteredHistory.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#d4dde2] bg-white/70 px-4 py-9 text-center">
+            <FileText className="mx-auto h-8 w-8 text-slate-400" aria-hidden="true" />
+            <p className="mt-3 text-xs font-bold text-[#263d4c]">
+              {search ? 'No matching records' : 'No review history yet'}
+            </p>
+            <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+              {search
+                ? 'Try another filename, document ID or decision.'
+                : 'Uploaded documents and recorded review decisions will appear here.'}
+            </p>
           </div>
         ) : (
-          history.map((item) => {
+          filteredHistory.map((item) => {
+            const tone = getActionTone(item.action);
             const actionUpper = item.action.toUpperCase();
-            const isAccept = actionUpper.includes('ACCEPT');
-            const isReject = actionUpper.includes('REJECT');
-            const isManual = actionUpper.includes('MANUAL') || actionUpper.includes('ESCALATE');
-
             return (
-              <div 
+              <button
                 key={item.id}
-                onClick={() => onSelectDocument && onSelectDocument(item.document_id)}
-                className="bg-[#00182C] hover:bg-[#002340] border border-[#002B49] hover:border-[#004B87] p-3 rounded-xl transition-all cursor-pointer shadow-md space-y-2 group"
+                type="button"
+                onClick={() => onSelectDocument?.(item.document_id)}
+                title={`Open ${item.file_name}`}
+                className="group block w-full rounded-xl border border-[#e0e6e9] bg-white p-3 text-left shadow-sm transition-colors hover:border-[#cdbb99] hover:bg-[#f8f6f1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1d6b8b]"
               >
-                <div className="flex items-start gap-2">
-                  <FileText className="w-4 h-4 text-[#00A3E0] shrink-0 mt-0.5 group-hover:scale-110 transition-transform" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-bold text-white truncate group-hover:text-[#00A3E0] transition-colors">
+                <div className="flex min-w-0 items-start gap-2">
+                  <FileText className="mt-0.5 h-4 w-4 shrink-0 text-[#8c7047]" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <p className="break-words text-xs font-bold leading-snug text-[#172b3a] group-hover:text-[#173e55]">
                       {item.file_name}
                     </p>
-                    <p className="text-[9px] font-mono text-slate-500 truncate mt-0.5">
+                    <p className="mt-1 truncate font-mono text-[9px] text-slate-500" title={item.document_id}>
                       ID: {item.document_id}
                     </p>
                   </div>
                 </div>
-
-                <div className="flex items-center justify-between pt-1 border-t border-[#002B49]/60">
-                  <span className={`px-2 py-0.5 rounded text-[9px] font-black tracking-widest uppercase border flex items-center gap-1 ${
-                    isAccept ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' :
-                    isReject ? 'bg-rose-500/10 text-rose-400 border-rose-500/30' :
-                    isManual ? 'bg-purple-500/10 text-purple-400 border-purple-500/30' :
-                    'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#edf0f1] pt-2">
+                  <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[9px] font-black uppercase tracking-wider ${
+                    tone === 'accept'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : tone === 'reject'
+                        ? 'border-rose-200 bg-rose-50 text-rose-800'
+                        : tone === 'review'
+                          ? 'border-violet-200 bg-violet-50 text-violet-800'
+                          : 'border-amber-200 bg-amber-50 text-amber-800'
                   }`}>
-                    {isAccept ? <CheckCircle className="w-2.5 h-2.5" /> : isReject ? <XCircle className="w-2.5 h-2.5" /> : <AlertCircle className="w-2.5 h-2.5" />}
+                    {tone === 'accept' ? (
+                      <CheckCircle className="h-3 w-3" aria-hidden="true" />
+                    ) : tone === 'reject' ? (
+                      <XCircle className="h-3 w-3" aria-hidden="true" />
+                    ) : (
+                      <AlertCircle className="h-3 w-3" aria-hidden="true" />
+                    )}
                     {actionUpper}
                   </span>
-
-                  <span className="text-[10px] text-slate-400 font-mono">
+                  <time className="text-[10px] tabular-nums text-slate-500" dateTime={item.timestamp}>
                     {formatTimestamp(item.timestamp)}
-                  </span>
+                  </time>
                 </div>
-              </div>
+              </button>
             );
           })
         )}
       </div>
 
-      <div className="p-3 border-t border-[#002B49] bg-[#001426] text-[10px] text-slate-500 font-mono text-center">
-        🔒 ENTERPRISE AUDIT TRAIL LOG
+      <div className="shrink-0 border-t border-[#dce3e7] bg-[#f1f3f3] px-3 py-2 text-center text-[10px] font-semibold tracking-wide text-slate-500">
+        Enterprise review activity
       </div>
     </aside>
   );
