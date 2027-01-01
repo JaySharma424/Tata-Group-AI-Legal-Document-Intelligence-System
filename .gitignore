@@ -33,3 +33,13 @@ backend/storage/qdrant_db/
 *.db
 *.sqlite
 *.sqlite3
+
+# Local tooling and test output
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.DS_Store
+npm-debug.log*
+.env.*
+!.env.example

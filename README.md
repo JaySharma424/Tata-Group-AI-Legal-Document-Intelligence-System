@@ -1,5 +1,27 @@
 # Tata Group AI Legal Document Intelligence System
 
+<p align="center">
+  <img src="frontend/public/favicon.svg" alt="Tata AI Legal Intelligence" width="72" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System/actions/workflows/ci-cd.yml"><img src="https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System/actions/workflows/ci-cd.yml/badge.svg?branch=main" alt="CI and Cloud Run deployment" /></a>
+  <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12" />
+  <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111827" alt="React 19" />
+  <img src="https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/RAG-Hybrid%20Search-6D5CE7" alt="Hybrid RAG" />
+  <img src="https://img.shields.io/badge/Deployment-Google%20Cloud%20Run-4285F4?logo=googlecloud&logoColor=white" alt="Google Cloud Run" />
+</p>
+
+<p align="center">
+  <a href="#project-demonstration">Demo</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#what-the-system-does">Features</a> ·
+  <a href="#local-development">Run locally</a> ·
+  <a href="#known-limitations-and-responsible-use">Limitations</a>
+</p>
+
+
 An AI-assisted legal document review platform for extracting contract clauses, retrieving relevant policy guidance, identifying potential risk, and supporting accountable human review.
 
 > **Core principle:** AI supports legal professionals; authorised reviewers retain responsibility for legal interpretation, approval, rejection, and escalation.
@@ -404,3 +426,9 @@ The intended outcome is a traceable workflow in which reviewers can inspect:
 6. The reviewer's final action and audit history.
 
 The platform aims to make first-pass legal review more structured and easier to audit while keeping the final decision with people.
+
+## Project contributors
+
+- **Dhananjay Kumar Sharma** — project owner and maintainer ([GitHub](https://github.com/JaySharma424), [dhananjayraj8210@gmail.com](mailto:dhananjayraj8210@gmail.com)).
+- **student-tripti** — project contributor ([GitHub](https://github.com/student-tripti)).
+
