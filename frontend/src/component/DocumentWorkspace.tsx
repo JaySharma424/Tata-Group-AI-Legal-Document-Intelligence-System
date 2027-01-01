@@ -10,7 +10,7 @@ import { API_BASE_URL } from '../config/api';
 
 interface DocumentWorkspaceProps {
   selectedHistoryJobId?: string | null;
-  _onActiveJobChange?: (jobId: string) => void;
+  onActiveJobChange?: (jobId: string) => void;
   activeTab?: 'clauses' | 'ocr' | 'parsing' | 'ragas';
   onActiveTabChange?: (tab: 'clauses' | 'ocr' | 'parsing' | 'ragas') => void;
 }
@@ -40,6 +40,7 @@ const getSessionBusinessUnit = () => {
 
 export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   selectedHistoryJobId,
+  onActiveJobChange,
   activeTab: routeTab = 'clauses',
   onActiveTabChange,
 }) => {
@@ -64,6 +65,9 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   const [pipelineStage, setPipelineStage] = useState<number>(1);
   const [pipelineMessage, setPipelineMessage] = useState<string>('');
   const activeWsRef = useRef<WebSocket | null>(null);
+  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const completionHandledRef = useRef<string | null>(null);
+  const [pipelineTransport, setPipelineTransport] = useState<'websocket' | 'polling'>('polling');
 
   const [reviewStatus, setReviewStatus] = useState<string | null>(null);
   const [reviewComments, setReviewComments] = useState('');
@@ -77,8 +81,13 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   useEffect(() => {
     checkLLMConfig();
     return () => {
+      if (pollIntervalRef.current) {
+        clearInterval(pollIntervalRef.current);
+        pollIntervalRef.current = null;
+      }
       if (activeWsRef.current) {
         activeWsRef.current.close();
+        activeWsRef.current = null;
       }
     };
   }, []);
@@ -122,8 +131,10 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
         ? response.data.clauses.filter((c: any) => c !== null && typeof c === 'object') 
         : [];
 
-      setActiveJobId(response.data?.document?.job_id || null);
-      
+      const loadedJobId = response.data?.document?.job_id || jobId;
+      setActiveJobId(loadedJobId);
+      onActiveJobChange?.(loadedJobId);
+
       setAnalysisResult({ 
         metrics: response.data?.document || {},
         page_breakdown: Array.isArray(response.data?.document?.page_breakdown)
@@ -180,10 +191,23 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
     formData.append('user_email', currentUser);
     formData.append('user_role', 'Compliance Officer');
 
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+    if (activeWsRef.current) {
+      activeWsRef.current.close();
+      activeWsRef.current = null;
+    }
+    completionHandledRef.current = null;
+    setActiveJobId(null);
+    setAnalysisResult(null);
+    setClauses([]);
     setLoading(true);
-    setReviewStatus(null); 
+    setReviewStatus(null);
     setReviewComments('');
     setPipelineStage(1);
+    setPipelineTransport('polling');
     setPipelineMessage('Uploading legal contract to secure pipeline...');
     
     try {
@@ -200,84 +224,135 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
       }
 
       setActiveJobId(jobId);
+      onActiveJobChange?.(jobId);
+      setAnalysisResult(null);
+      setClauses([]);
 
-      // 1. Establish Real-Time WebSocket Connection
+      // A single terminal handler prevents WebSocket and polling from loading
+      // the same job twice and owns cleanup of both transports.
+      let terminalHandled = false;
       let wsCompleted = false;
+      let pollInterval: ReturnType<typeof setInterval> | null = null;
+      const startTime = Date.now();
+
+      const cleanupProcessing = () => {
+        if (pollInterval) {
+          clearInterval(pollInterval);
+          pollInterval = null;
+        }
+        if (pollIntervalRef.current) {
+          clearInterval(pollIntervalRef.current);
+          pollIntervalRef.current = null;
+        }
+        if (activeWsRef.current) {
+          activeWsRef.current.close();
+          activeWsRef.current = null;
+        }
+      };
+
+      const finishCompleted = async () => {
+        if (terminalHandled) return;
+        terminalHandled = true;
+        wsCompleted = true;
+        cleanupProcessing();
+        await loadDocumentFromHistory(jobId);
+        window.dispatchEvent(new Event('audit_updated'));
+        setLoading(false);
+        setPipelineStage(5);
+        setPipelineMessage('Document analysis completed.');
+        selectWorkspaceTab('clauses');
+      };
+
+      const finishFailed = (message: string) => {
+        if (terminalHandled) return;
+        terminalHandled = true;
+        wsCompleted = true;
+        cleanupProcessing();
+        setLoading(false);
+        setPipelineMessage(message);
+        alert(message || 'Document processing failed.');
+      };
+
+      const finishTimedOut = () => {
+        if (terminalHandled || Date.now() - startTime <= 900000) return;
+        terminalHandled = true;
+        cleanupProcessing();
+        setLoading(false);
+        setPipelineMessage('Processing exceeded the 15-minute client wait limit. Check job status in Audit & History.');
+        alert('Analysis exceeded the 15-minute wait limit. The job may still be running on the server; check Audit & History before retrying.');
+      };
+
+      // Stream ticket is scoped to this job. Polling remains a safety fallback
+      // for networks that block WebSockets; both routes share terminal handling.
       let streamTicket = '';
       try {
-        const ticketResponse = await axios.post(`${API_BASE_URL}/documents/${jobId}/stream-ticket`);
+        const ticketResponse = await axios.post(
+          `${API_BASE_URL}/documents/${jobId}/stream-ticket`,
+          {},
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
         streamTicket = ticketResponse.data?.ticket || '';
       } catch (ticketError) {
-        console.warn('Secure processing stream unavailable; switching to polling.', ticketError);
+        console.warn('Secure processing stream unavailable; using polling.', ticketError);
       }
-      if (streamTicket) {
-        const wsUrl = getWebSocketUrl(jobId, streamTicket);
-        const ws = new WebSocket(wsUrl);
-        activeWsRef.current = ws;
 
+      if (streamTicket) {
+        const ws = new WebSocket(getWebSocketUrl(jobId, streamTicket));
+        activeWsRef.current = ws;
+        ws.onopen = () => setPipelineTransport('websocket');
         ws.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data);
             if (data.stage) setPipelineStage(data.stage);
             if (data.message) setPipelineMessage(data.message);
-
-            if (data.step === "COMPLETED") {
-              wsCompleted = true;
-              ws.close();
-              loadDocumentFromHistory(jobId);
-              window.dispatchEvent(new Event('audit_updated'));
-              setLoading(false);
-              selectWorkspaceTab('clauses');
-            } else if (data.step === "FAILED") {
-              wsCompleted = true;
-              ws.close();
-              setLoading(false);
-              alert(data.message || 'Document processing failed.');
-            }
+            if (data.step === 'COMPLETED') void finishCompleted();
+            if (data.step === 'FAILED') finishFailed(data.message || 'Document processing failed.');
           } catch (err) {
             console.error('WebSocket message parsing error:', err);
           }
         };
-
         ws.onerror = () => {
-          console.warn('WebSocket connection failed; switching to polling fallback.');
+          setPipelineTransport('polling');
+          console.warn('WebSocket connection failed; polling is active.');
         };
+        ws.onclose = () => {
+          if (!terminalHandled) setPipelineTransport('polling');
+        };
+      } else {
+        setPipelineTransport('polling');
       }
 
-      // 2. Resilient Polling Fallback (ensures UI finishes even if WebSockets are blocked by proxies)
-      const startTime = Date.now();
-      const pollInterval = setInterval(async () => {
-        if (wsCompleted) {
-          clearInterval(pollInterval);
+      pollInterval = setInterval(async () => {
+        if (terminalHandled || wsCompleted) {
+          if (pollInterval) clearInterval(pollInterval);
+          return;
+        }
+        // Enforce timeout even when every network status request errors.
+        if (Date.now() - startTime > 900000) {
+          finishTimedOut();
           return;
         }
 
         try {
-          const statusRes = await axios.get(`${API_BASE_URL}/documents/status/${jobId}`);
+          const statusRes = await axios.get(`${API_BASE_URL}/documents/status/${jobId}`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
           if (statusRes.data?.stage) setPipelineStage(statusRes.data.stage);
           if (statusRes.data?.message) setPipelineMessage(statusRes.data.message);
+          if (statusRes.data?.progress !== undefined && statusRes.data?.message) {
+            setPipelineMessage(statusRes.data.message);
+          }
           if (statusRes.data?.status === 'completed') {
-            clearInterval(pollInterval);
-            if (activeWsRef.current) activeWsRef.current.close();
-            await loadDocumentFromHistory(jobId);
-            window.dispatchEvent(new Event('audit_updated'));
-            setLoading(false);
-            selectWorkspaceTab('clauses');
+            await finishCompleted();
           } else if (statusRes.data?.status === 'failed') {
-            clearInterval(pollInterval);
-            if (activeWsRef.current) activeWsRef.current.close();
-            setLoading(false);
-            alert(statusRes.data.message || 'Document processing failed.');
-          } else if (Date.now() - startTime > 900000) {
-            clearInterval(pollInterval);
-            setLoading(false);
-            alert('Analysis is taking longer than expected. Check the Audit & History Archive shortly.');
+            finishFailed(statusRes.data.message || 'Document processing failed.');
           }
         } catch (pollErr) {
           console.error('Polling status error:', pollErr);
+          finishTimedOut();
         }
       }, 2500);
-
+      pollIntervalRef.current = pollInterval;
     } catch (error) {
       console.error('Upload error:', error);
       if (axios.isAxiosError(error)) {
@@ -298,7 +373,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   };
 
   const handleDownloadPdf = async () => {
-    const targetId = selectedHistoryJobId || activeJobId;
+    const targetId = activeJobId || selectedHistoryJobId;
     if (!targetId) {
       alert("Please select or analyze a document first.");
       return;
@@ -325,7 +400,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   };
 
   const handleDownloadRemediationDocx = async () => {
-    const targetId = selectedHistoryJobId || activeJobId;
+    const targetId = activeJobId || selectedHistoryJobId;
     if (!targetId) {
       alert("Please select or analyze a document first.");
       return;
@@ -537,10 +612,12 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
             </div>
           </div>
           
-          <PipelineVisualizer 
-            isAnalyzing={loading} 
-            activeStage={pipelineStage} 
-            statusMessage={pipelineMessage} 
+          <PipelineVisualizer
+            isAnalyzing={loading}
+            activeStage={pipelineStage}
+            statusMessage={pipelineMessage}
+            providerLabel={String(analysisResult?.llm_model_used || 'Configured provider')}
+            transport={pipelineTransport}
           />
         </div>
 
