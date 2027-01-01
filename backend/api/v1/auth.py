@@ -123,8 +123,8 @@ _LOGIN_WINDOW_SECONDS = 15 * 60
 _LOGIN_MAX_ATTEMPTS = 8
 
 
-def enforce_login_rate_limit(client_ip: str, username: str) -> None:
-    """Per-process sliding-window guard; use a shared gateway limiter for multi-instance deployments."""
+def enforce_login_rate_limit(client_ip: str, username: str, *, record_failure: bool = False) -> None:
+    """Per-process sliding-window guard; share at gateway for multi-instance enforcement."""
     key = f"{client_ip}:{username.strip().casefold()}"
     now = time.monotonic()
     with _LOGIN_ATTEMPTS_LOCK:
@@ -134,10 +134,12 @@ def enforce_login_rate_limit(client_ip: str, username: str) -> None:
         if len(attempts) >= _LOGIN_MAX_ATTEMPTS:
             raise HTTPException(
                 status_code=429,
-                detail="Too many login attempts. Try again in 15 minutes.",
+                detail="Too many failed login attempts. Try again in 15 minutes.",
                 headers={"Retry-After": str(_LOGIN_WINDOW_SECONDS)},
             )
-        attempts.append(now)
+        if record_failure:
+            attempts.append(now)
+
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
@@ -242,14 +244,14 @@ async def register(user: UserRegister, db: Session = Depends(get_db)):
 
 @router.post("/login", response_model=Token)
 async def login(
-    request: Request,
+    request: Request = None,
     user_credentials: OAuth2PasswordRequestForm = Depends(),
     business_unit: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
     username = user_credentials.username.strip()
     enforce_login_rate_limit(
-        request.client.host if request.client else "unknown",
+        request.client.host if request and request.client else "unknown",
         username,
     )
     user = (
@@ -257,6 +259,11 @@ async def login(
         or db.query(UserModel).filter(func.lower(UserModel.email) == username.lower()).first()
     )
     if not user or not verify_password(user_credentials.password, user.password):
+        enforce_login_rate_limit(
+            request.client.host if request and request.client else "unknown",
+            username,
+            record_failure=True,
+        )
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     approval_status = getattr(user, "approval_status", "APPROVED")
