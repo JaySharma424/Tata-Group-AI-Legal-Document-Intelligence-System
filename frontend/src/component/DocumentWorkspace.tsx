@@ -854,7 +854,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
                                   user_email: currentUser,
                                   action: "EDIT",
                                   file_name: file?.name || "Contract",
-                                  edited_clauses: [{ id: clause.id, extracted_text: clause.proposed_redline }]
+                                  edited_clauses: [{ id: clause.id, edited_text: clause.proposed_redline }]
                                 }, { headers: { Authorization: `Bearer ${token}` } });
                                 alert("Success: AI Redline accepted and applied to clause!");
                                 loadDocumentFromHistory(activeJobId!);
