@@ -1,3 +1,4 @@
+import hashlib
 import os
 import secrets
 from datetime import datetime, timedelta
@@ -22,6 +23,8 @@ if not SECRET_KEY:
     raise RuntimeError("JWT_SECRET environment variable must be set.")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
+MIN_PASSWORD_LENGTH = 8
+SELF_SERVICE_ROLES = {"Compliance Officer", "Procurement Specialist", "Legal Analyst", "Admin", "General Counsel", "Senior Reviewer"}
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -79,6 +82,7 @@ class ProfileUpdate(BaseModel):
     email: Optional[EmailStr] = None
     full_name: Optional[str] = None
     new_password: Optional[str] = None
+    current_password: Optional[str] = None
 
 class Token(BaseModel):
     access_token: str
@@ -98,6 +102,18 @@ def verify_password(plain_password, hashed_password):
 def get_password_hash(password):
     return pwd_context.hash(password)
 
+def password_fingerprint(hashed_password: str) -> str:
+    return hashlib.sha256(hashed_password.encode("utf-8")).hexdigest()[:16]
+
+
+def validate_new_password(password: str) -> None:
+    if len(password) < MIN_PASSWORD_LENGTH or len(password.encode("utf-8")) > 72:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Password must be {MIN_PASSWORD_LENGTH} to 72 characters long.",
+        )
+
+
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
     expire = datetime.utcnow() + (expires_delta or timedelta(minutes=15))
@@ -114,7 +130,8 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         email: str = payload.get("sub")
-        if email is None:
+        # Short-lived scoped tokens (e.g. WebSocket tickets) are not API login tokens.
+        if email is None or payload.get("scope"):
             raise credentials_exception
     except JWTError:
         raise credentials_exception
@@ -128,6 +145,8 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
         or not user.is_active
         or getattr(user, "approval_status", "APPROVED") != "APPROVED"
     ):
+        raise credentials_exception
+    if payload.get("pwd") != password_fingerprint(user.password):
         raise credentials_exception
     return user
 
@@ -162,16 +181,24 @@ async def register(user: UserRegister, db: Session = Depends(get_db)):
             detail="Approved administrator accounts must sign in with Google.",
         )
 
-    existing_user = db.query(UserModel).filter(UserModel.email == user.email).first()
+    email = str(user.email).strip().lower()
+    full_name = (user.full_name or "").strip()
+    if not full_name:
+        raise HTTPException(status_code=422, detail="Full name is required.")
+    validate_new_password(user.password)
+    if user.role not in SELF_SERVICE_ROLES:
+        raise HTTPException(status_code=422, detail="Select a valid role.")
+
+    existing_user = db.query(UserModel).filter(func.lower(UserModel.email) == email).first()
     if existing_user:
         raise HTTPException(status_code=400, detail="Email already registered")
-        
-    assigned_role = resolve_user_role(user.email, user.role)
+
+    assigned_role = resolve_user_role(email, user.role)
     business_unit = normalize_business_unit(user.business_unit)
-            
+
     new_user = UserModel(
-        email=user.email,
-        full_name=user.full_name,
+        email=email,
+        full_name=full_name,
         password=get_password_hash(user.password),
         business_unit=business_unit,
         role=assigned_role,
@@ -190,7 +217,11 @@ async def login(
     business_unit: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
-    user = db.query(UserModel).filter(UserModel.email == user_credentials.username).first()
+    username = user_credentials.username.strip()
+    user = (
+        db.query(UserModel).filter(UserModel.email == username).first()
+        or db.query(UserModel).filter(func.lower(UserModel.email) == username.lower()).first()
+    )
     if not user or not verify_password(user_credentials.password, user.password):
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
@@ -220,7 +251,7 @@ async def login(
     db.commit()
     
     access_token = create_access_token(
-        data={"sub": user.email, "role": user.role}, 
+        data={"sub": user.email, "role": user.role, "pwd": password_fingerprint(user.password)}, 
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
     
@@ -309,7 +340,7 @@ async def google_login(request: GoogleLoginRequest, db: Session = Depends(get_db
         and user.business_unit.strip().casefold() != request.business_unit.strip().casefold()
     ):
         raise HTTPException(
-            status=status.HTTP_403_FORBIDDEN,
+            status_code=status.HTTP_403_FORBIDDEN,
             detail="Selected business unit does not match this account.",
         )
     elif (
@@ -333,7 +364,7 @@ async def google_login(request: GoogleLoginRequest, db: Session = Depends(get_db
         )
 
     access_token = create_access_token(
-        data={"sub": user.email, "role": user.role, "auth_provider": "google"},
+        data={"sub": user.email, "role": user.role, "auth_provider": "google", "pwd": password_fingerprint(user.password)},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     return {
@@ -365,9 +396,19 @@ async def update_profile(
     if profile_data.full_name and profile_data.full_name.strip():
         user.full_name = profile_data.full_name.strip()
 
-    # Update Password
-    if profile_data.new_password and profile_data.new_password.strip():
-        user.password = get_password_hash(profile_data.new_password.strip())
+    # Password changes require knowledge of the current password and revoke old tokens.
+    new_token = None
+    if profile_data.new_password:
+        if not profile_data.current_password or not verify_password(
+            profile_data.current_password, user.password
+        ):
+            raise HTTPException(status_code=400, detail="Current password is incorrect.")
+        validate_new_password(profile_data.new_password)
+        user.password = get_password_hash(profile_data.new_password)
+        new_token = create_access_token(
+            data={"sub": user.email, "role": user.role, "pwd": password_fingerprint(user.password)},
+            expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+        )
 
     db.commit()
     db.refresh(user)
@@ -375,6 +416,7 @@ async def update_profile(
     return {
         "status": "success",
         "message": "Profile updated successfully in database",
+        "access_token": new_token,
         "user": {
             "id": user.id,
             "email": user.email,
