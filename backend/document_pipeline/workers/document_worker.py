@@ -438,6 +438,19 @@ def _retrieve_policies_operation(state: dict) -> dict:
     similarity_floor = MIN_POLICY_RELEVANCE_SCORE
 
     for chunk in state["structured_chunks"]:
+        # Front-matter metadata is not a contractual clause unless it contains
+        # operative language. Avoid generating false MISSING-POLICY findings
+        # for document titles, party descriptions and administrative metadata.
+        if (
+            str(chunk.get("header", "")).strip().casefold() == "document introduction"
+            and not re.search(
+                r"\\b(shall|must|undertake|agrees? to|is obligated to|will be liable|warrants?|covenants?)\\b",
+                str(chunk.get("text", "")),
+                re.IGNORECASE,
+            )
+        ):
+            continue
+
         policy_query = rephrase_clause_for_policy_retrieval(chunk["header"], chunk["text"])
         candidates = state["rag_service"].semantic_search(policy_query, top_k=1)
         top_match = candidates[0] if candidates else {}
@@ -448,8 +461,8 @@ def _retrieve_policies_operation(state: dict) -> dict:
             reference_id = "MISSING-POLICY"
             clause_type = chunk["header"]
             policy_rule = (
-                "Unapproved contractual provision: No matching approved standard found in "
-                "Knowledge Base (hybrid retrieval score < 20%)."
+                "No approved policy chunk met the hybrid retrieval relevance threshold (48%). "
+                "Treat as unmapped legal exposure and route for legal review."
             )
             guidelines = "Clause represents an unmapped risk exposure. Requires explicit legal review and policy drafting."
             risk_level = "HIGH"
@@ -457,7 +470,11 @@ def _retrieve_policies_operation(state: dict) -> dict:
         else:
             reference_id = top_match.get("ref", "CLS-GEN-020")
             clause_type = top_match.get("clause_type") or chunk["header"]
-            policy_rule = top_match.get("policy_text") or top_match.get("text", "")
+            policy_rule = (
+                top_match.get("matched_chunk_text")
+                or top_match.get("policy_text")
+                or top_match.get("text", "")
+            )
             guidelines = top_match.get("guidelines", "")
             final_score = score
             risk_level = top_match.get("risk_level", "LOW")
