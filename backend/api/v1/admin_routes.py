@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -458,7 +458,7 @@ async def get_admin_activity(
             "action": audit.action,
             "notes": audit.notes or audit.reviewer_comment or "",
             "escalated": bool(audit.escalation_status),
-            "timestamp": audit.timestamp.isoformat() if audit.timestamp else None,
+            "timestamp": (audit.timestamp.replace(tzinfo=timezone.utc) if audit.timestamp and audit.timestamp.tzinfo is None else audit.timestamp).isoformat() if audit.timestamp else None,
         } for audit, filename in rows]
     }
 
