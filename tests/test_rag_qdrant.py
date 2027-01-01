@@ -932,5 +932,5 @@ def test_reasoning_node_completion_preserves_latest_clause_progress(monkeypatch)
 
     assert result["final_clauses"]
     # Completion event must not reset the final clause progress to 80%.
-    assert published[-1][2] == 94
-    assert published[-1][3] == "Evaluated 8 of 8 clause sections."
+    assert published[-1][3] == 94
+    assert published[-1][4] == "Evaluated 8 of 8 clause sections."
