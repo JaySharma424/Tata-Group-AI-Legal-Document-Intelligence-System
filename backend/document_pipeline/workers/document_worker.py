@@ -131,7 +131,7 @@ def extract_text_and_confidence_all_pages(file_path: str, filename: str) -> tupl
                 if not page_text:
                     logger.info("Skipping blank/unreadable PDF page %s during OCR.", page_idx + 1)
                     continue
-                pages_data.append({}
+                pages_data.append({
                     "page": page_idx + 1,
                     "text": page_text,
                     "confidence": calculate_deterministic_page_ocr_confidence(
