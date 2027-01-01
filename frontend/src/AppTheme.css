@@ -239,6 +239,15 @@
   color: #e8eef2;
 }
 
+.legal-app section[aria-label="Aadhya legal assistant"] .text-slate-100,
+.legal-app section[aria-label="Aadhya legal assistant"] .text-slate-200 {
+  color: #e8eef2;
+}
+
+.legal-app section[aria-label="Aadhya legal assistant"] .text-slate-300 {
+  color: #c7d3db;
+}
+
 .legal-app section[aria-label="Aadhya legal assistant"] .text-slate-400 {
   color: #a9bac6;
 }
