@@ -82,7 +82,7 @@ function AuthenticatedApp() {
   const routeSegments = location.pathname.split('/').filter(Boolean);
   const routeUserId = decodeRouteSegment(routeSegments[0] || '');
   const rawSection = routeSegments[1] || '';
-  const routeSection = ['llm_key_setting', 'user_approval', 'multiuser_directory', 'multiuser_directory']
+  const routeSection = ['llm_key_setting', 'user_approval', 'multiuser_directory']
     .includes(rawSection)
     ? 'admin'
     : rawSection;
@@ -94,7 +94,7 @@ function AuthenticatedApp() {
     ? 'llm_keysetting'
     : rawSection === 'user_approval'
       ? 'user_approval'
-      : rawSection === 'multiuser_directory' || rawSection === 'multiuser_directory'
+      : rawSection === 'multiuser_directory'
         ? 'multiuser_directory'
         : nestedSection === 'llm_keysetting' || nestedSection === 'llm_key_setting'
           ? 'llm_keysetting'
