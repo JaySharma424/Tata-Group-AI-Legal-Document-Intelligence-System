@@ -61,6 +61,12 @@ export function LegalChatWidget({ currentDocumentId }: { currentDocumentId?: str
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, isOpen, isExpanded, isLoading, errorMessage]);
 
+  useEffect(() => {
+    setMessages([initialMessage]);
+    setErrorMessage('');
+    setLastFailedQuery('');
+  }, [currentDocumentId]);
+
   const sendMessage = async (retryQuery?: string) => {
     const userText = (retryQuery ?? input).trim();
     if (!userText || isLoading) return;
@@ -79,7 +85,11 @@ export function LegalChatWidget({ currentDocumentId }: { currentDocumentId?: str
         throw new Error('Your session has expired. Sign in again to use the legal assistant.');
       }
 
-      const history = messages.slice(-8).map(({ role, text }) => ({ role, text }));
+      const historyMessages = messages[messages.length - 1]?.role === 'user'
+        && messages[messages.length - 1]?.text === userText
+        ? messages.slice(0, -1)
+        : messages;
+      const history = historyMessages.slice(-8).map(({ role, text }) => ({ role, text }));
       const response = await axios.post<{
         answer?: string;
         references?: ChatReference[];
@@ -146,7 +156,7 @@ export function LegalChatWidget({ currentDocumentId }: { currentDocumentId?: str
   return (
     <section
       aria-label="Aadhya legal assistant"
-      className={`fixed inset-x-3 bottom-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden rounded-2xl border border-[#17445C] bg-[#061A2B] font-sans shadow-2xl sm:inset-x-auto sm:bottom-6 sm:right-6 ${isExpanded ? 'sm:w-[min(620px,calc(100vw-3rem))] sm:h-[min(760px,82dvh)]' : 'sm:w-[min(420px,calc(100vw-3rem))] sm:h-[min(600px,76dvh)]'}`}
+      className={`fixed inset-x-3 bottom-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden rounded-2xl border border-[#17445C] bg-[#061A2B] font-sans shadow-2xl sm:inset-x-auto sm:bottom-6 sm:right-6 ${isExpanded ? 'h-[calc(100dvh-1.5rem)] sm:w-[min(620px,calc(100vw-3rem))] sm:h-[min(760px,82dvh)]' : 'h-[min(600px,calc(100dvh-1.5rem))] sm:w-[min(420px,calc(100vw-3rem))] sm:h-[min(600px,76dvh)]'}`}
       style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
       <header className="flex shrink-0 items-center justify-between border-b border-[#17445C] bg-[#041322] px-4 py-3">
