@@ -54,14 +54,17 @@ export const DocumentHistorySidebar: React.FC<SidebarProps> = ({ onSelectDocumen
     try {
       const date = new Date(rawTs);
       if (isNaN(date.getTime())) return rawTs;
-      return date.toLocaleDateString('en-US', {
+      return date.toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
         month: 'short',
-        day: 'numeric'
-      }) + ', ' + date.toLocaleTimeString('en-US', {
+        year: 'numeric',
+      }) + ', ' + date.toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
         hour: '2-digit',
         minute: '2-digit',
-        hour12: true
-      });
+        hour12: true,
+      }) + ' IST';
     } catch {
       return rawTs;
     }

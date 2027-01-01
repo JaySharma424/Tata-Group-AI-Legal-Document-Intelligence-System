@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Clock3,
+  Download,
   FileText,
   RefreshCw,
   Search,
@@ -73,9 +74,10 @@ const formatDocumentDate = (value: string | null) => {
   if (!value) return 'Date unavailable';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'Date unavailable';
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
     month: 'short',
-    day: 'numeric',
     year: 'numeric',
   }).format(date);
 };
@@ -102,6 +104,7 @@ export const LegalOpsDashboard: React.FC<LegalOpsDashboardProps> = ({
   const [dateRange, setDateRange] = useState<DateRange>('30d');
   const [reviewOnly, setReviewOnly] = useState(false);
   const [search, setSearch] = useState('');
+  const [showAllDocuments, setShowAllDocuments] = useState(false);
 
   const loadDashboard = useCallback(async (showInitialLoading = false) => {
     if (showInitialLoading) setLoading(true);
@@ -151,6 +154,33 @@ export const LegalOpsDashboard: React.FC<LegalOpsDashboardProps> = ({
       return true;
     });
   }, [dateRange, documents, reviewOnly, search]);
+
+  const exportDocuments = () => {
+    const columns = ['Document ID', 'File name', 'Business unit', 'Category', 'OCR confidence', 'Manual review required', 'Created at (IST)'];
+    const rows = filteredDocuments.map((document) => [
+      document.job_id,
+      document.filename,
+      document.business_unit,
+      document.document_category,
+      document.ocr_confidence ?? '',
+      document.requires_manual_review ? 'Yes' : 'No',
+      document.created_at ? new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+      }).format(new Date(document.created_at)) : '',
+    ]);
+    const escapeCell = (value: unknown) => {
+      const text = String(value ?? '');
+      return '"' + text.replace(/"/g, '""') + '"';
+    };
+    const csv = [columns, ...rows].map((row) => row.map(escapeCell).join(',')).join('\\r\\n');
+    const blob = new Blob(['\\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'legal-document-register.csv';
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
 
   const riskLevels = [
     { key: 'high', label: 'High', value: metrics?.risk_distribution.high ?? 0, color: 'bg-rose-600', text: 'text-rose-700' },
@@ -331,6 +361,14 @@ export const LegalOpsDashboard: React.FC<LegalOpsDashboardProps> = ({
                 <p className="mt-1 text-xs text-slate-500">Documents available to your account</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={exportDocuments}
+                  disabled={filteredDocuments.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-slate-400 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Download className="h-3.5 w-3.5" /> Export CSV
+                </button>
                 <label className="relative">
                   <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
                   <input
@@ -372,7 +410,7 @@ export const LegalOpsDashboard: React.FC<LegalOpsDashboardProps> = ({
             )}
 
             <div className="mt-3 divide-y divide-slate-100">
-              {filteredDocuments.slice(0, 7).map((document) => (
+              {(showAllDocuments ? filteredDocuments : filteredDocuments.slice(0, 7)).map((document) => (
                 <button
                   type="button"
                   key={document.job_id}
@@ -408,14 +446,20 @@ export const LegalOpsDashboard: React.FC<LegalOpsDashboardProps> = ({
                 </div>
               )}
             </div>
-            {filteredDocuments.length > 7 && (
+            {filteredDocuments.length > 7 && !showAllDocuments && (
               <button
                 type="button"
-                onClick={onOpenWorkspace}
+                onClick={() => {
+                  setDateRange('all');
+                  setShowAllDocuments(true);
+                }}
                 className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-[#003B73] hover:underline"
               >
                 View all {filteredDocuments.length} results <ArrowUpRight className="h-3.5 w-3.5" />
               </button>
+            )}
+            {showAllDocuments && filteredDocuments.length > 7 && (
+              <p className="mt-2 text-xs text-slate-500">Showing all {filteredDocuments.length} matching documents.</p>
             )}
           </section>
 
@@ -520,7 +564,7 @@ export const LegalOpsDashboard: React.FC<LegalOpsDashboardProps> = ({
 
         <footer className="flex flex-col justify-between gap-1 border-t border-slate-200 pt-4 text-[11px] text-slate-500 sm:flex-row sm:items-center">
           <span>Portfolio metrics are organization-wide; document activity follows your account permissions.</span>
-          <span>Updated {lastUpdated ? lastUpdated.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '—'} · auto-refreshes every minute</span>
+          <span>Updated {lastUpdated ? lastUpdated.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' }) : '—'} · auto-refreshes every minute</span>
         </footer>
       </div>
     </div>
