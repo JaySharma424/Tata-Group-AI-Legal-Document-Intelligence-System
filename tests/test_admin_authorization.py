@@ -798,13 +798,14 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
             "provider": provider, "model": model, "api_key": key,
         }),
     )
-    def fake_invoke_nvidia_chat_completion(model, api_key, prompt, *, max_tokens):
+    def fake_invoke_nvidia_chat_completion(model, api_key, prompt, *, max_tokens, timeout_seconds):
         reasoning_call.update({
             "provider": "nvidia",
             "model": model,
             "api_key": api_key,
             "prompt": prompt,
             "max_tokens": max_tokens,
+            "timeout_seconds": timeout_seconds,
         })
         return json.dumps({"analyses": json.loads(FakeReasoningResponse.content)})
 
@@ -885,7 +886,8 @@ def test_admin_saved_nvidia_key_is_inherited_by_procurement_upload(monkeypatch):
     assert reasoning_call["provider"] == "nvidia"
     assert reasoning_call["model"] == "nvidia/nemotron-test"
     assert reasoning_call["api_key"] == api_key
-    assert reasoning_call["max_tokens"] == 6144
+    assert reasoning_call["max_tokens"] == 2048
+    assert reasoning_call["timeout_seconds"] == 30
     assert "Return exactly one JSON object" in reasoning_call["prompt"]
 
     class BackgroundTasks:
