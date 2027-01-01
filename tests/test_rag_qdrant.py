@@ -269,6 +269,61 @@ def test_semantic_search_combines_keyword_and_vector_ranks(monkeypatch):
     assert results[0]["keyword_score"] > 0
 
 
+def test_bm25_search_uses_context_aware_policy_chunks(monkeypatch):
+    service = object.__new__(RAGKnowledgeService)
+    service.qdrant_configured = False
+    service.qdrant = None
+    policy = {
+        "id": "policy-long",
+        "reference_id": "POLICY-SECURITY-RETENTION",
+        "title": "General vendor policy",
+        "category": "Security",
+        "jurisdiction": "Global",
+        "risk_level": "HIGH",
+        "guidance": ("General vendor governance. " * 55)
+            + "Vendor must notify Tata within 24 hours of a confirmed security incident "
+            + "and preserve forensic evidence.",
+        "source_file": "security.txt",
+        "search_text": ("General vendor governance. " * 55)
+            + "Vendor must notify Tata within 24 hours of a confirmed security incident "
+            + "and preserve forensic evidence.",
+        "guidelines": "Escalate security incidents.",
+    }
+    monkeypatch.setattr(service, "_load_knowledge_records", lambda: [policy])
+
+    results = service.hybrid_search(
+        "vendor notify Tata within 24 hours confirmed security incident",
+        top_k=1,
+    )
+
+    assert results
+    assert results[0]["ref"] == "POLICY-SECURITY-RETENTION"
+    assert results[0]["search_method"] == "bm25"
+    assert results[0]["chunk_count"] > 1
+    assert "notify Tata within 24 hours" in results[0]["matched_chunk_text"]
+    assert results[0]["score"] >= 0.48
+
+
+def test_document_introduction_without_operational_terms_is_not_a_policy_clause():
+    class RagService:
+        def semantic_search(self, *_args, **_kwargs):
+            raise AssertionError("Document metadata should not be sent to policy retrieval.")
+
+    result = document_worker._retrieve_policies_operation({
+        "structured_chunks": [{
+            "header": "Document introduction",
+            "text": (
+                "MASTER TECHNOLOGY AND MANAGED SERVICES AGREEMENT. "
+                "Between Tata Industries Limited and Apex Digital Infrastructure Services Pvt. Ltd. "
+                "Effective Date: 1 April 2026. Agreement Term: Three years."
+            ),
+        }],
+        "rag_service": RagService(),
+    })
+
+    assert result["enriched_candidates"] == []
+
+
 def test_document_extraction_reads_every_pdf_page_and_docx_table(tmp_path):
     pdf_path = tmp_path / "multi-page.pdf"
     pdf = fitz.open()
