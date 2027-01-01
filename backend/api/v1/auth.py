@@ -1,9 +1,12 @@
 import hashlib
 import os
+import time
+from collections import defaultdict, deque
+from threading import Lock
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional
-from fastapi import APIRouter, Depends, Form, HTTPException, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr, Field
@@ -114,6 +117,29 @@ def validate_new_password(password: str) -> None:
         )
 
 
+_LOGIN_ATTEMPTS = defaultdict(deque)
+_LOGIN_ATTEMPTS_LOCK = Lock()
+_LOGIN_WINDOW_SECONDS = 15 * 60
+_LOGIN_MAX_ATTEMPTS = 8
+
+
+def enforce_login_rate_limit(client_ip: str, username: str) -> None:
+    """Per-process sliding-window guard; use a shared gateway limiter for multi-instance deployments."""
+    key = f"{client_ip}:{username.strip().casefold()}"
+    now = time.monotonic()
+    with _LOGIN_ATTEMPTS_LOCK:
+        attempts = _LOGIN_ATTEMPTS[key]
+        while attempts and now - attempts[0] > _LOGIN_WINDOW_SECONDS:
+            attempts.popleft()
+        if len(attempts) >= _LOGIN_MAX_ATTEMPTS:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many login attempts. Try again in 15 minutes.",
+                headers={"Retry-After": str(_LOGIN_WINDOW_SECONDS)},
+            )
+        attempts.append(now)
+
+
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
     expire = datetime.utcnow() + (expires_delta or timedelta(minutes=15))
@@ -216,11 +242,16 @@ async def register(user: UserRegister, db: Session = Depends(get_db)):
 
 @router.post("/login", response_model=Token)
 async def login(
+    request: Request,
     user_credentials: OAuth2PasswordRequestForm = Depends(),
     business_unit: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
     username = user_credentials.username.strip()
+    enforce_login_rate_limit(
+        request.client.host if request.client else "unknown",
+        username,
+    )
     user = (
         db.query(UserModel).filter(UserModel.email == username).first()
         or db.query(UserModel).filter(func.lower(UserModel.email) == username.lower()).first()
