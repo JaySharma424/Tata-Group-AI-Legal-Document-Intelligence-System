@@ -1403,3 +1403,43 @@ def test_edited_clause_accepts_explicit_field_and_legacy_payload_alias():
     legacy = review.EditedClause(id=11, extracted_text="Legacy client replacement wording.")
     assert explicit.edited_text == "Accepted replacement wording."
     assert legacy.edited_text == "Legacy client replacement wording."
+
+
+def test_owner_approval_cannot_downgrade_owner_role():
+    owner = SimpleNamespace(
+        id=1,
+        email=OWNER_ADMIN_EMAIL,
+        approval_status="PENDING",
+        role="Compliance Officer",
+        is_active=False,
+        approved_by=None,
+        approved_at=None,
+        full_name="Project Owner",
+        business_unit="Enterprise Legal",
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+        def first(self):
+            return owner
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+        def commit(self):
+            self.committed = True
+        def refresh(self, _user):
+            pass
+
+    db = Database()
+    result = asyncio.run(admin_routes.approve_pending_user(
+        1,
+        admin_routes.UserApprovalRequest(role="Compliance Officer"),
+        SimpleNamespace(email=OWNER_ADMIN_EMAIL, role="Admin"),
+        db,
+    ))
+    assert result["user"]["role"] == "Admin"
+    assert owner.is_active is True
+    assert owner.approval_status == "APPROVED"
+    assert db.committed is True
