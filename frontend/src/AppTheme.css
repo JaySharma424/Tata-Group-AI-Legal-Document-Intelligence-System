@@ -119,6 +119,15 @@
   border-color: rgb(255 255 255 / 14%);
 }
 
+.legal-app > main > header nav button {
+  min-height: 38px;
+}
+
+.legal-app > main > header > div:last-child > button {
+  min-width: 40px;
+  min-height: 40px;
+}
+
 .legal-app > main > header nav [aria-current="page"] {
   background: #f3eee5;
   border-color: #e4d5b9;
@@ -270,6 +279,11 @@
     flex: 0 0 10.5rem;
     border-right: 0;
     border-bottom: 1px solid var(--legal-line);
+  }
+
+  .legal-app > aside > div:first-child label,
+  .legal-app > aside > div:first-child > div:last-child {
+    display: none;
   }
 
   .legal-app > aside > div:nth-child(2) {
