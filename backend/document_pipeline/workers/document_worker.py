@@ -424,8 +424,9 @@ def _retrieve_policies_operation(state: dict) -> dict:
 def _evaluate_clauses_operation(state: dict) -> dict:
     normalized = state["normalization_service"].normalize_clauses(state["enriched_candidates"])
     final_clauses = []
-    # Smaller batches reduce provider latency and avoid long-running NIM requests.
-    batch_size = 3
+    # Larger bounded batches reduce the number of remote NIM round-trips.
+    # Individual fallback calls have a shorter provider timeout.
+    batch_size = 6
     for start in range(0, len(normalized), batch_size):
         batch = normalized[start:start + batch_size]
         try:
@@ -470,6 +471,23 @@ def _evaluate_clauses_operation(state: dict) -> dict:
                     )
                 evaluated.extend(single_result)
         final_clauses.extend(evaluated)
+        if state.get("db") is not None and state.get("job_id"):
+            completed = min(start + len(batch), len(normalized))
+            progress = 80 + round(14 * completed / max(len(normalized), 1))
+            publish_pipeline_event(
+                state["db"],
+                state["job_id"],
+                4,
+                "REASONING_EVALUATION",
+                progress,
+                f"Evaluated {completed} of {len(normalized)} clause sections.",
+                {
+                    "langgraph_node": "evaluate_clauses",
+                    "status": "running",
+                    "completed_clauses": completed,
+                    "total_clauses": len(normalized),
+                },
+            )
     return {"final_clauses": final_clauses}
 
 def _persist_results_operation(state: dict) -> dict:
