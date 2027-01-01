@@ -364,6 +364,9 @@ async def permanently_delete_managed_user(
             original_note = (audit.notes or "").strip()
             audit.notes = f"[Original actor account deleted: {original_email}] {original_note}".strip()
             audit.user_email = current_user.email
+        db.query(ClauseModel).filter(ClauseModel.edited_by == user_id).update(
+            {ClauseModel.edited_by: None}, synchronize_session=False
+        )
         db.query(UserModel).filter(UserModel.id == user_id).update(
             {UserModel.is_active: False}, synchronize_session=False
         )
