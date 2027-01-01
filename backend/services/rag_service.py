@@ -595,5 +595,23 @@ class RAGKnowledgeService:
             "upserted_points": upserted,
         }
 
+    def delete_document_knowledge(self, doc_id: str) -> int:
+        """Delete only document-scoped vectors tagged with this job_id.
+
+        Policy knowledge points do not carry job_id and therefore cannot be
+        selected by this filter. Current document upsert is intentionally a
+        no-op, so this normally removes zero points.
+        """
+        if not doc_id or not self.qdrant:
+            return 0
+        result = self.qdrant.delete(
+            collection_name=self.collection_name,
+            points_selector=Filter(
+                must=[FieldCondition(key="job_id", match=MatchValue(value=doc_id))]
+            ),
+            wait=True,
+        )
+        return int(getattr(result, "operation_id", 0) or 0)
+
     def upsert_document_knowledge(self, doc_id: str, clauses: List[Dict]):
         return None
