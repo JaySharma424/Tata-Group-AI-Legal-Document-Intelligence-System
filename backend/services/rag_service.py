@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 EMBEDDING_VECTOR_DIMENSION = 384
 DEFAULT_QDRANT_COLLECTION = "tata_legal_knowledge_v5_minilm_l6_v2"
+MIN_POLICY_RELEVANCE_SCORE = 0.62
 
 
 @lru_cache(maxsize=2)
@@ -325,25 +326,42 @@ class RAGKnowledgeService:
                 if rank is not None
             )
             normalized_fusion = min(1.0, reciprocal_rank_score / (2 / 61))
+            # Relevance must be grounded in actual similarity/term coverage,
+            # not Reciprocal Rank Fusion: RRF assigns every ranked hit a large
+            # baseline score even when its content is unrelated.
+            candidate_tokens = set(token_sets.get(reference_id, re.findall(
+                r"[\\w.-]+", str(candidate.get("text", "")).lower()
+            )))
+            unique_query_tokens = set(query_tokens)
             keyword_score = (
-                lexical_scores.get(reference_id, 0.0) / max_lexical_score
-                if max_lexical_score else 0.0
+                len(unique_query_tokens.intersection(candidate_tokens)) / len(unique_query_tokens)
+                if unique_query_tokens else 0.0
             )
             phrase_match = bool(
                 query_phrase
                 and len(query_phrase) > 5
-                and query_phrase in candidate["text"].lower()
+                and query_phrase in str(candidate.get("text", "")).lower()
             )
+            semantic_score = max(
+                0.0, min(1.0, float(candidate.get("semantic_score", 0.0)))
+            ) if reference_id in semantic_ranks else 0.0
+            if reference_id in semantic_ranks:
+                relevance_score = semantic_score * 0.80 + keyword_score * 0.20
+            else:
+                # Lexical-only fallback requires actual query-term coverage.
+                relevance_score = keyword_score * 0.75 + (0.25 if phrase_match else 0.0)
             rerank_score = (
                 normalized_fusion * 0.75
                 + keyword_score * 0.20
                 + (0.05 if phrase_match else 0.0)
             )
             candidate.update({
-                "score": round(rerank_score, 4),
+                "score": round(relevance_score, 4),
+                "relevance_score": round(relevance_score, 4),
+                "semantic_score": round(semantic_score, 4) if reference_id in semantic_ranks else None,
                 "rerank_score": round(rerank_score, 4),
                 "keyword_score": round(keyword_score, 4),
-                "bm25_score": round(keyword_score, 4),
+                "bm25_score": round(lexical_scores.get(reference_id, 0.0), 4),
                 "search_method": (
                     "hybrid" if reference_id in semantic_ranks and reference_id in lexical_ranks
                     else "semantic" if reference_id in semantic_ranks
@@ -352,7 +370,10 @@ class RAGKnowledgeService:
             })
             reranked.append(candidate)
 
-        reranked.sort(key=lambda item: item["rerank_score"], reverse=True)
+        reranked.sort(
+            key=lambda item: (item.get("score", 0.0), item.get("rerank_score", 0.0)),
+            reverse=True,
+        )
         return reranked[:top_k]
 
     def semantic_search(
