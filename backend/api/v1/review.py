@@ -1,6 +1,6 @@
 import os
 from datetime import datetime, timezone
-from typing import Optional, List, Any
+from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from pydantic import AliasChoices, BaseModel, Field
@@ -14,13 +14,18 @@ router = APIRouter()
 
 # ==================== PYDANTIC SCHEMAS ====================
 
+class EditedClause(BaseModel):
+    id: int
+    extracted_text: str = Field(min_length=1, max_length=20000)
+
+
 class ReviewActionRequest(BaseModel):
     job_id: str = Field(validation_alias=AliasChoices("job_id", "document_id"))
     action: str = Field(..., pattern="^(ACCEPT|REJECT|EDIT|ESCALATE)$")
     comment: Optional[str] = None
     comments: Optional[str] = None
     file_name: Optional[str] = "Analyzed Document"
-    edited_clauses: Optional[List[Any]] = None
+    edited_clauses: Optional[List[EditedClause]] = None
 
 class AdminActionRequest(BaseModel):
     job_id: str
@@ -83,19 +88,40 @@ async def process_review_action(
     action_upper = payload.action.upper()
     comment_text = payload.comment or payload.comments or f"Document reviewed with status: {action_upper}"
 
-    if action_upper == "EDIT" and payload.edited_clauses:
-        for updated_clause in payload.edited_clauses:
-            clause_id = updated_clause.get("id")
-            new_text = updated_clause.get("extracted_text")
-            if clause_id and new_text:
-                db_clause = db.query(ClauseModel).filter(ClauseModel.id == clause_id, ClauseModel.job_id == target_job_id).first()
-                if db_clause:
-                    db_clause.extracted_text = new_text
-                    db_clause.edited_text = new_text
-                    db_clause.edited_at = datetime.now(timezone.utc)
-                    db_clause.edited_by = current_user.id
+    # Final human decisions cannot be changed by a non-admin after an admin
+    # has recorded an outcome. This protects the governance decision trail.
+    if (doc.review_status or "").startswith("ADMIN_") and not check_is_admin(current_user):
+        raise HTTPException(
+            status_code=409,
+            detail="An administrator has already decided on this document.",
+        )
 
-    doc.review_status = action_upper
+    reviewer_roles = {"Admin", "General Counsel", "Senior Reviewer", "Compliance Officer", "Legal Analyst"}
+    if action_upper in {"ACCEPT", "REJECT"} and not check_is_admin(current_user) and current_user.role not in reviewer_roles:
+        raise HTTPException(status_code=403, detail="Your role is not authorized to finalize this document review.")
+
+    if action_upper == "EDIT":
+        if not payload.edited_clauses:
+            raise HTTPException(status_code=422, detail="At least one edited clause is required.")
+        # Resolve and validate every clause before mutating anything.
+        resolved = []
+        for updated_clause in payload.edited_clauses:
+            db_clause = db.query(ClauseModel).filter(
+                ClauseModel.id == updated_clause.id,
+                ClauseModel.job_id == target_job_id,
+            ).first()
+            if not db_clause:
+                raise HTTPException(status_code=404, detail="Clause not found in this document.")
+            resolved.append((db_clause, updated_clause.extracted_text))
+        for db_clause, new_text in resolved:
+            # Keep extracted_text as immutable source wording.
+            db_clause.edited_text = new_text
+            db_clause.edited_at = datetime.now(timezone.utc)
+            db_clause.edited_by = current_user.id
+
+    # Editing content is not an approval decision; keep the decision status intact.
+    if action_upper != "EDIT":
+        doc.review_status = action_upper
     if action_upper == "ESCALATE":
         doc.requires_manual_review = True
         doc.review_priority = "HIGH"
