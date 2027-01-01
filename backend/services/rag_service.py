@@ -472,7 +472,19 @@ class RAGKnowledgeService:
                 f"Reference ID: {reference_id}",
                 f"Jurisdiction: {record.get('jurisdiction', 'Global')}",
             ]).strip()
-            source_text = (record.get("search_text") or record.get("guidance") or "").strip()
+            # Index the actual policy guidance as well as its curated search
+            # summary. Older rows may have a short search_text that otherwise
+            # hides the operative rule from both BM25 and vector retrieval.
+            source_parts = []
+            for value in (
+                record.get("search_text", ""),
+                record.get("guidance", ""),
+                record.get("guidelines", ""),
+            ):
+                value = str(value or "").strip()
+                if value and value not in source_parts:
+                    source_parts.append(value)
+            source_text = "\n\n".join(source_parts)
             if not source_text:
                 continue
 
