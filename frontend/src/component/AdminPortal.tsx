@@ -34,13 +34,14 @@ interface AdminDocRecord {
 }
 
 interface AdminActivityRecord {
-  id: number;
+  id: string;
   job_id: string;
   file_name: string;
   actor: string;
   action: string;
   notes: string;
   escalated: boolean;
+  event_type: 'review' | 'pipeline';
   timestamp: string | null;
 }
 
