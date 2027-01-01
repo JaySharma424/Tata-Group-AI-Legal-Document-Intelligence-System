@@ -118,7 +118,13 @@ export function LegalChatWidget({ currentDocumentId }: { currentDocumentId?: str
                 ? 'bg-[#002B49] text-white rounded-br-none border border-[#004B87]' 
                 : 'bg-[#00182C] text-slate-200 rounded-bl-none border border-[#002B49]'
             }`}>
-              <div dangerouslySetInnerHTML={{ __html: msg.text.replace(/\n/g, '<br/>').replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>') }} />
+              <div className="whitespace-pre-wrap break-words">
+                {msg.text.split(/\*\*(.*?)\*\*/g).map((part, partIndex) =>
+                  partIndex % 2 === 1
+                    ? <strong key={partIndex}>{part}</strong>
+                    : part
+                )}
+              </div>
             </div>
           </div>
         ))}
