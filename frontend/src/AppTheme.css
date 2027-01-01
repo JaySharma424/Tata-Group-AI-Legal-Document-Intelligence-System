@@ -1,23 +1,37 @@
+/* Enterprise visual system: warm porcelain, deep ink and restrained champagne accents. */
 .legal-app {
   --legal-ink: #172b3a;
-  --legal-muted: #71808a;
-  --legal-paper: #f5f3ee;
-  --legal-card: #fffefa;
-  --legal-line: #ded9cf;
-  --legal-navy: #17364b;
-  --legal-gold: #9c8054;
+  --legal-muted: #647582;
+  --legal-paper: #f3f5f6;
+  --legal-card: #ffffff;
+  --legal-line: #dce3e7;
+  --legal-navy: #15364b;
+  --legal-navy-deep: #102b3d;
+  --legal-gold: #b89a69;
+  --legal-gold-soft: #f4eee3;
+  --legal-focus: #1d6b8b;
   color: var(--legal-ink);
   background: var(--legal-paper);
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
 }
 
 .legal-app h1,
 .legal-app h2 {
   font-family: Georgia, "Times New Roman", serif;
-  font-weight: 400;
+  font-weight: 500;
   letter-spacing: -0.025em;
 }
 
+.legal-app > main {
+  min-width: 0;
+  background:
+    radial-gradient(ellipse at 90% 0%, rgb(215 225 230 / 32%), transparent 34rem),
+    var(--legal-paper);
+}
+
+/* Shared surfaces used by the workspace, admin portal and history rail. */
 .legal-app [class*="bg-[#000D1A]"],
 .legal-app [class*="bg-[#001021]"],
 .legal-app [class*="bg-[#001426]"],
@@ -26,14 +40,13 @@
   background-color: var(--legal-card);
 }
 
-.legal-app [class*="bg-[#000D1A]"],
-.legal-app [class*="bg-slate-50"] {
+.legal-app [class*="bg-[#000D1A]"] {
   background-color: var(--legal-paper);
 }
 
 .legal-app [class*="bg-[#001426]"],
 .legal-app [class*="bg-[#000814]"] {
-  background-color: #f0eee8;
+  background-color: #f4f1eb;
 }
 
 .legal-app [class*="bg-[#002B49]"] {
@@ -41,15 +54,15 @@
 }
 
 .legal-app [class~="bg-[#00A3E0]"] {
-  background-color: #d6bd91;
+  background-color: var(--legal-gold);
 }
 
 .legal-app [class*="bg-[#00A3E0]/10"] {
-  background-color: rgb(214 189 145 / 10%);
+  background-color: rgb(184 154 105 / 12%);
 }
 
 .legal-app [class*="bg-[#002B49]/40"] {
-  background-color: #f0eee8;
+  background-color: #eef1f2;
 }
 
 .legal-app [class*="border-[#002B49]"],
@@ -59,11 +72,11 @@
 
 .legal-app [class*="border-[#004B87]"],
 .legal-app [class*="border-[#00A3E0]"] {
-  border-color: #d6bd91;
+  border-color: #d8c7a7;
 }
 
 .legal-app [class*="text-[#00A3E0]"] {
-  color: var(--legal-gold);
+  color: #8c7047;
 }
 
 .legal-app [class*="text-slate-100"],
@@ -72,37 +85,261 @@
 }
 
 .legal-app [class*="text-slate-300"] {
-  color: #52616b;
+  color: #52636f;
 }
 
 .legal-app [class*="text-slate-400"] {
-  color: #73808a;
+  color: var(--legal-muted);
 }
 
-.legal-app [class*="bg-[#000D1A]"] [class*="text-white"],
-.legal-app [class*="bg-[#000D1A]"][class*="text-white"],
-.legal-app [class*="bg-[#001021]"] [class*="text-white"],
-.legal-app [class*="bg-[#001021]"][class*="text-white"],
-.legal-app [class*="bg-[#001426]"] [class*="text-white"],
-.legal-app [class*="bg-[#001426]"][class*="text-white"],
-.legal-app [class*="bg-[#00182C]"] [class*="text-white"],
-.legal-app [class*="bg-[#00182C]"][class*="text-white"],
-.legal-app input[class*="bg-[#"] {
-  color: var(--legal-ink);
+/* Keep the global navigation unmistakably premium and high contrast. */
+.legal-app > main > header {
+  background: linear-gradient(112deg, #102b3d 0%, #173e55 100%);
+  border-color: rgb(255 255 255 / 12%);
+  box-shadow: 0 8px 24px -20px rgb(13 35 50 / 75%);
+  color: #f8fafc;
 }
 
-.legal-app [class*="hover:bg-[#003B73]"]:hover {
-  background-color: #214b65;
+.legal-app > main > header h2,
+.legal-app > main > header p,
+.legal-app > main > header [class*="text-white"] {
+  color: #f8fafc;
 }
 
-.legal-app [class*="hover:bg-[#0082B3]"]:hover {
-  background-color: #c5aa7d;
+.legal-app > main > header [class*="text-slate-400"] {
+  color: #c2d0d8;
 }
 
-.legal-app [class*="hover:bg-[#002340]"]:hover {
-  background-color: #f0eee8;
+.legal-app > main > header [class*="text-[#00A3E0]"] {
+  color: #e1c99f;
 }
 
-.legal-app [class*="hover:text-white"]:hover {
-  color: var(--legal-gold);
+.legal-app > main > header nav > div {
+  background: rgb(7 26 39 / 42%);
+  border-color: rgb(255 255 255 / 14%);
+}
+
+.legal-app > main > header nav button {
+  min-height: 38px;
+}
+
+.legal-app > main > header > div:last-child > button {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.legal-app > main > header nav [aria-current="page"] {
+  background: #f3eee5;
+  border-color: #e4d5b9;
+  color: #17364b;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+}
+
+.legal-app > main > header nav button:not([aria-current="page"]) {
+  color: #d3dee4;
+}
+
+.legal-app > main > header nav button:not([aria-current="page"]):hover {
+  background: rgb(255 255 255 / 10%);
+  color: #ffffff;
+}
+
+/* History rail: clear separation, readable metadata and compact document cards. */
+.legal-app > aside {
+  background: #fbfcfc;
+  border-color: #dce3e7;
+  box-shadow: 8px 0 28px -28px rgb(15 35 50 / 55%);
+}
+
+.legal-app > aside > div:first-child {
+  background: #f1f3f3;
+  border-color: #dce3e7;
+}
+
+.legal-app > aside > div:nth-child(2) > button,
+.legal-app > aside > div:nth-child(2) > div[role="button"] {
+  background: #ffffff;
+  border-color: #e0e6e9;
+  box-shadow: 0 5px 16px -15px rgb(15 35 50 / 50%);
+}
+
+.legal-app > aside > div:nth-child(2) > button:hover,
+.legal-app > aside > div:nth-child(2) > div[role="button"]:hover {
+  background: #f8f6f1;
+  border-color: #cdbb99;
+}
+
+.legal-app > aside > div:last-child {
+  background: #f1f3f3;
+  border-color: #dce3e7;
+}
+
+/* Common form controls and data surfaces. */
+.legal-app input,
+.legal-app select,
+.legal-app textarea {
+  accent-color: var(--legal-navy);
+}
+
+.legal-app input:not([type="checkbox"]):not([type="radio"]),
+.legal-app select,
+.legal-app textarea {
+  border-color: #cbd5db;
+}
+
+.legal-app input:focus-visible,
+.legal-app select:focus-visible,
+.legal-app textarea:focus-visible,
+.legal-app button:focus-visible,
+.legal-app a:focus-visible {
+  outline: 2px solid var(--legal-focus);
+  outline-offset: 3px;
+}
+
+.legal-app table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.legal-app th {
+  color: #52636f;
+  font-weight: 700;
+}
+
+.legal-app td,
+.legal-app th {
+  border-color: #e3e8eb;
+}
+
+.legal-app [class*="shadow-md"],
+.legal-app [class*="shadow-lg"],
+.legal-app [class*="shadow-xl"] {
+  box-shadow: 0 12px 30px -25px rgb(17 42 58 / 42%);
+}
+
+.legal-app .custom-scrollbar {
+  scrollbar-color: #bdc8ce transparent;
+  scrollbar-width: thin;
+}
+
+.legal-app .custom-scrollbar::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.legal-app .custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #bdc8ce;
+  border-radius: 999px;
+}
+
+/* The floating assistant intentionally remains a dark, focused work surface. */
+.legal-app section[aria-label="Aadhya legal assistant"] {
+  background: #071b2b;
+  border-color: #24475d;
+  color: #e8eef2;
+}
+
+.legal-app section[aria-label="Aadhya legal assistant"] .text-slate-100,
+.legal-app section[aria-label="Aadhya legal assistant"] .text-slate-200 {
+  color: #e8eef2;
+}
+
+.legal-app section[aria-label="Aadhya legal assistant"] .text-slate-300 {
+  color: #c7d3db;
+}
+
+.legal-app section[aria-label="Aadhya legal assistant"] .text-slate-400 {
+  color: #a9bac6;
+}
+
+.legal-app section[aria-label="Aadhya legal assistant"] .text-slate-500 {
+  color: #8da0ad;
+}
+
+/* The authentication screen has its own art direction in AuthGate.css. */
+@media (max-width: 980px) {
+  .legal-app > main > header {
+    align-items: flex-start;
+    gap: 12px;
+    padding-inline: 18px;
+  }
+
+  .legal-app > main > header > div:first-child {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .legal-app > main > header nav > div {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 760px) {
+  .legal-app {
+    height: 100dvh;
+    min-height: 100dvh;
+    flex-direction: column;
+  }
+
+  .legal-app > aside {
+    width: 100%;
+    height: 10.5rem;
+    min-height: 10.5rem;
+    flex: 0 0 10.5rem;
+    border-right: 0;
+    border-bottom: 1px solid var(--legal-line);
+  }
+
+  .legal-app > aside > div:first-child label,
+  .legal-app > aside > div:first-child > div:last-child {
+    display: none;
+  }
+
+  .legal-app > aside > div:nth-child(2) {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 9px 12px;
+  }
+
+  .legal-app > aside > div:nth-child(2) > button,
+  .legal-app > aside > div:nth-child(2) > div[role="button"] {
+    flex: 0 0 min(78vw, 250px);
+    min-width: 0;
+  }
+
+  .legal-app > aside > div:last-child {
+    display: none;
+  }
+
+  .legal-app > main {
+    min-height: 0;
+    flex: 1 1 auto;
+  }
+
+  .legal-app > main > header {
+    position: relative;
+    flex-wrap: wrap;
+    padding: 12px 14px;
+  }
+
+  .legal-app > main > header > div:last-child {
+    gap: 8px;
+  }
+
+  .legal-app > main > header > div:last-child > div:first-child {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .legal-app *,
+  .legal-app *::before,
+  .legal-app *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -199,19 +199,67 @@ NVIDIA clause analysis uses the provider's OpenAI-compatible chat completion end
 
 The local MiniLM embedding model does not require a hosted embedding API key. The configured LLM provider is used for legal reasoning and related model tasks.
 
-## Application modules
+## Product interface and user journeys
 
-| Module | Responsibility |
+The frontend is organised around the work legal, procurement, compliance and administrator teams perform. It is not a single upload form: each screen supports a distinct stage of the document lifecycle.
+
+| Screen / component | What it supports |
 |---|---|
-| Authentication | Registration, password / Google sign-in, access tokens, roles and account status |
-| Business-unit access | Restricts non-admin users to documents in their own business unit |
-| Document workspace | Upload, processing status, extracted clauses, risk details and review actions |
-| Document pipeline | OCR/text extraction, segmentation, normalization, retrieval, reasoning and persistence |
-| Knowledge base | Approved policy records and Qdrant index synchronisation |
-| Admin portal | User administration and LLM provider/key configuration |
-| Governance and audit | Review decisions, reviewer comments and audit events |
-| Reporting | PDF and DOCX remediation/report exports |
-| RAGAS evaluation | Faithfulness, answer relevancy, context precision and context recall metrics |
+| Authentication (AuthGate) | Account registration, email/password sign-in, Google sign-in when configured, business-unit selection and account recovery |
+| Overview (LegalOpsDashboard) | Portfolio-level document totals, manual-review queue, OCR confidence, governance outcomes, indexed-policy status, risk distribution, recent activity and pipeline observability |
+| Review history (DocumentHistorySidebar) | Personal review activity, searchable by filename, document ID, action or reviewer; selecting a record opens its document in the workspace |
+| Document workspace (DocumentWorkspace) | Upload metadata, processing progress, clause analysis, page-level OCR, parsing output, RAGAS metrics, review decisions and report downloads |
+| Pipeline visualiser (PipelineVisualizer) | Current processing stage, progress, status message and live WebSocket / polling transport feedback |
+| Aadhya legal assistant (LegalChatWidget) | Document-aware questions, policy-grounded answers, cited references, retry handling and expandable chat |
+| Admin portal (AdminPortal) | Document register, document inspection and deletion, account directory and status controls, pending-user approval, provider configuration and governance activity |
+| Profile settings | Display-name and password updates, with session-aware sign-out |
+
+### Document workspace tabs
+
+- **Clause analysis:** extracted clause wording, clause type, risk level, rationale, policy references and proposed remediation.
+- **Page-level OCR:** page text, page numbers and extraction-confidence information.
+- **Parsing:** normalized and segmented document content used by downstream clause analysis.
+- **RAGAS metrics:** evaluation results for faithfulness, answer relevancy, context precision and context recall. Metrics remain unavailable until a real evaluation result exists; the interface should not interpret missing values as zero-quality scores.
+
+### Admin and governance capabilities
+
+The administrator interface provides controls across the operational lifecycle:
+
+- Inspect and filter the document register by business unit, review status and search terms.
+- Export the filtered document register to CSV, including document identifiers, uploader, business unit, type, status, OCR confidence, page and clause counts, and creation time.
+- Inspect analysed clauses and the associated document metadata.
+- Permanently delete an analysed document and its database analysis records, pipeline events, audit entries and generated reports. Qdrant cleanup is restricted to points carrying the exact document job ID; policy knowledge vectors are not selected by this operation.
+- The designated owner can permanently remove a user login account. The owner account itself is protected. Documents are retained and audit history is preserved with the original actor recorded in the audit note.
+- Enable or disable managed accounts and approve pending registrations, subject to backend role checks.
+- Configure the shared default LLM provider and business-unit-specific overrides, test provider connectivity and manage encrypted provider keys.
+- Review governance activity with actor, action, document, notes, escalation status and timestamp filters.
+
+**Decision authority:** ordinary reviewers can submit permitted review actions, but once a document has an ACCEPT or REJECT decision, the backend enforces administrator-only changes. The frontend is not the security boundary; the API performs the authorization check.
+
+### Interface design and accessibility
+
+The application uses a restrained enterprise visual system: deep navy navigation, warm neutral work surfaces, muted metallic accents and explicit semantic status colours. Layouts adapt across desktop and mobile widths. Interactive controls expose keyboard focus states, icon-only controls have accessible names, and loading, empty and recoverable error states are provided where the relevant screen supports them. The Aadhya assistant intentionally remains a separate dark work surface for visual focus.
+
+All displayed operational timestamps are formatted for **Asia/Kolkata (IST)** in the relevant dashboard and review-history views. Database timestamps remain stored in the backend's timestamp format and are converted for display.
+
+## Application and backend module map
+
+| Module | API / implementation | Responsibility |
+|---|---|---|
+| Authentication and profile | backend/api/v1/auth.py, AuthGate.tsx, profile settings in App.tsx | Registration, email/password and Google sign-in, tokens, account status and profile updates |
+| Authorization | backend/api/v1/admin_auth.py and route-level checks | Role-based access, owner-only actions and business-unit isolation |
+| Document intake and history | backend/api/v1/documents.py, DocumentHistorySidebar.tsx | Upload, document metadata, processing status, history, document retrieval and report endpoints |
+| Document processing | backend/document_pipeline/workers/document_worker.py | LangGraph orchestration, page extraction, segmentation, clause processing and persisted pipeline events |
+| OCR and parsing | ocr/ocr_service.py, parsing/parsing_service.py, normalization/normalization_service.py | Text and image extraction, page-aware parsing and normalized clause text |
+| Clause reasoning | clause_extraction/clause_service.py, reasoning_service.py | Provider selection, policy-grounded reasoning, risk classification and remediation suggestions |
+| Retrieval and policy knowledge | backend/services/rag_service.py, backend/api/v1/knowledge_base.py, backend/scripts/sync_qdrant.py | MiniLM embeddings, Qdrant dense search, BM25 lexical retrieval, hybrid ranking and knowledge-base indexing |
+| Human review | backend/api/v1/review.py, backend/api/v1/governance.py | Clause edits, accept/reject/escalate actions and review records |
+| Risk intelligence | backend/api/v1/risk_review.py | High-risk clause console and document-level clause intelligence |
+| Aadhya assistant | backend/api/v1/chat.py, LegalChatWidget.tsx | Document-aware RAG chat with policy references and provider-aware error handling |
+| Administration | backend/api/v1/admin_routes.py, AdminPortal.tsx | Provider/key management, user administration, account/document deletion and activity records |
+| Telemetry and evaluation | backend/api/v1/monitoring.py, backend/services/ragas_evaluator.py | Portfolio metrics, pipeline observability and RAGAS evaluation |
+| Reporting | backend/document_pipeline/reporting/ and document report endpoints | PDF compliance reports and DOCX remediation/report outputs |
+
 
 ## Technology stack
 
@@ -373,28 +421,57 @@ npm run build
 ```text
 .
 ├── backend/
-│   ├── api/v1/                  # Authentication, documents, review, admin and governance APIs
-│   ├── data/knowledge_base/     # Policy knowledge-base source records
+│   ├── api/v1/                  # Auth, documents, chat, review, risk, telemetry and admin APIs
+│   ├── data/
+│   │   ├── evaluation/          # RAGAS evaluation dataset
+│   │   └── knowledge_base/      # Approved legal and compliance policy sources
 │   ├── document_pipeline/
-│   │   ├── clause_extraction/   # Structured LLM clause reasoning
-│   │   ├── normalization/       # Clause normalization
-│   │   ├── reporting/           # PDF and DOCX reporting
-│   │   └── workers/             # LangGraph document-processing workflow
-│   ├── scripts/                 # Operational scripts, including Qdrant sync
-│   ├── services/                # LLM configuration and RAG services
-│   ├── models.py                # SQLAlchemy data models
-│   ├── database.py              # Database engine and session setup
+│   │   ├── clause_extraction/   # Clause normalization and LLM reasoning
+│   │   ├── normalization/       # Text and clause normalization
+│   │   ├── ocr/                 # OCR and document text extraction
+│   │   ├── parsing/             # Page-aware document parsing
+│   │   ├── reporting/           # PDF and DOCX report generation
+│   │   └── workers/             # LangGraph document-processing worker
+│   ├── scripts/                 # Qdrant knowledge-index synchronisation
+│   ├── services/                # LLM provider configuration, RAG and RAGAS evaluation
+│   ├── database.py              # SQLAlchemy engine and session setup
+│   ├── main.py                  # FastAPI application and schema checks
+│   ├── models.py                # Relational data models
 │   └── requirements.txt
 ├── frontend/
-│   ├── src/component/           # Workspace, admin, chat and UI components
-│   ├── src/                     # React application
+│   ├── public/                  # Brand assets and illustrations
+│   ├── src/component/           # Auth, dashboard, workspace, history, admin and chat
+│   ├── src/config/              # Frontend API configuration
+│   ├── src/App.tsx              # Authenticated app shell and route handling
 │   └── package.json
-├── tests/                       # Backend regression tests
-├── deployment/                  # Deployment and environment documentation
-├── .github/workflows/           # CI and Cloud Run deployment workflow
+├── tests/
+│   ├── ai_output_tests/         # AI and RAG evaluation checks
+│   ├── document_processing_tests/
+│   ├── edge_cases/
+│   ├── functional_tests/
+│   └── test_admin_authorization.py, test_chat_api.py, test_rag_qdrant.py
+├── docs/                        # Architecture, API, demo, security and UI screenshots
+├── deployment/                  # Backend, CI/CD and environment setup guides
+├── scripts/                     # Pipeline evaluation utilities
+├── .github/workflows/           # GitHub Actions CI and Cloud Run deployment
 ├── Dockerfile                   # Backend production image
+├── docker-compose.yml           # Local multi-service development
+├── cloudbuild-frontend.yaml     # Frontend Cloud Build configuration
+├── seed_qdrant.py               # Knowledge-base seeding utility
 └── README.md
 ```
+
+## Additional project documentation
+
+- [Architecture notes](docs/architecture.md)
+- [API documentation](docs/api_documentation.md)
+- [Demo walkthrough script](docs/demo_script.md)
+- [Security notes](docs/security_notes.md)
+- [Backend deployment guide](deployment/backend_deployment.md)
+- [CI/CD setup](deployment/ci_cd_setup.md)
+- [Environment setup](deployment/environment_setup.md)
+- [Frontend setup notes](frontend/README.md)
+
 
 ## Known limitations and responsible use
 

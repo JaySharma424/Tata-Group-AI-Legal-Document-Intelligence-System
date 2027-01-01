@@ -360,6 +360,7 @@ function AuthenticatedApp() {
               onClick={openProfileModal} 
               className="p-2 text-slate-400 hover:text-[#00A3E0] hover:bg-[#002B49] rounded-lg transition-all cursor-pointer" 
               title="Account Settings (Change Name / Password)"
+              aria-label="Open account settings"
             >
               <Settings className="w-4 h-4" />
             </button>
@@ -369,6 +370,7 @@ function AuthenticatedApp() {
               onClick={handleLogout} 
               className="p-2 text-slate-400 hover:text-rose-400 hover:bg-[#002B49] rounded-lg transition-all cursor-pointer" 
               title="Sign Out"
+              aria-label="Sign out"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -430,6 +432,7 @@ function AuthenticatedApp() {
           <div className="bg-[#00182C] border border-[#002B49] rounded-2xl p-6 w-full max-w-md shadow-2xl relative">
             <button 
               onClick={() => setShowProfile(false)} 
+              aria-label="Close account settings"
               className="absolute top-4 right-4 text-slate-400 hover:text-white transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
