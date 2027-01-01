@@ -1443,3 +1443,52 @@ def test_owner_approval_cannot_downgrade_owner_role():
     assert owner.is_active is True
     assert owner.approval_status == "APPROVED"
     assert db.committed is True
+
+
+def test_review_edit_preserves_original_clause_and_stores_accepted_text():
+    document = SimpleNamespace(job_id="job-edit", business_unit="Enterprise Legal", review_status="PENDING_REVIEW")
+    clause = SimpleNamespace(
+        id=15,
+        job_id="job-edit",
+        extracted_text="Original contract wording.",
+        edited_text=None,
+        edited_at=None,
+        edited_by=None,
+    )
+    added = []
+
+    class Query:
+        def __init__(self, result):
+            self.result = result
+        def filter(self, *_conditions):
+            return self
+        def first(self):
+            return self.result
+
+    class Database:
+        def query(self, model):
+            return Query(document if model is DocumentModel else clause)
+        def add(self, value):
+            added.append(value)
+        def commit(self):
+            self.committed = True
+
+    user = SimpleNamespace(
+        id=7,
+        email="reviewer@example.com",
+        role="Legal Analyst",
+        business_unit="Enterprise Legal",
+    )
+    result = asyncio.run(review.process_review_action(
+        review.ReviewActionRequest(
+            job_id="job-edit",
+            action="EDIT",
+            edited_clauses=[{"id": 15, "edited_text": "Accepted replacement wording."}],
+        ),
+        user,
+        Database(),
+    ))
+    assert result["status"] == "success"
+    assert clause.extracted_text == "Original contract wording."
+    assert clause.edited_text == "Accepted replacement wording."
+    assert document.review_status == "PENDING_REVIEW"
