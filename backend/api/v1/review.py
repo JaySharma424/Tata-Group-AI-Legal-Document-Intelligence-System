@@ -112,7 +112,7 @@ async def process_review_action(
             ).first()
             if not db_clause:
                 raise HTTPException(status_code=404, detail="Clause not found in this document.")
-            resolved.append((db_clause, updated_clause.extracted_text))
+            resolved.append((db_clause, updated_clause.edited_text))
         for db_clause, new_text in resolved:
             # Keep extracted_text as immutable source wording.
             db_clause.edited_text = new_text
