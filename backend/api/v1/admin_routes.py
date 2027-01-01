@@ -442,28 +442,62 @@ async def get_admin_activity(
     current_user: UserModel = Depends(require_admin_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(AuditLogModel, DocumentModel.filename).outerjoin(
+    audit_query = db.query(AuditLogModel, DocumentModel.filename).outerjoin(
         DocumentModel, AuditLogModel.job_id == DocumentModel.job_id
     )
-    if action:
-        query = query.filter(AuditLogModel.action.ilike(f"%{action.strip()}%"))
-    if actor:
-        query = query.filter(AuditLogModel.user_email.ilike(f"%{actor.strip()}%"))
+    pipeline_query = db.query(PipelineEventModel, DocumentModel.filename).outerjoin(
+        DocumentModel, PipelineEventModel.job_id == DocumentModel.job_id
+    )
     if job_id:
-        query = query.filter(AuditLogModel.job_id == job_id.strip())
-    rows = query.order_by(AuditLogModel.timestamp.desc()).limit(limit).all()
-    return {
-        "activities": [{
-            "id": audit.id,
+        audit_query = audit_query.filter(AuditLogModel.job_id == job_id.strip())
+        pipeline_query = pipeline_query.filter(PipelineEventModel.job_id == job_id.strip())
+
+    entries = []
+    for audit, filename in audit_query.order_by(AuditLogModel.timestamp.desc()).limit(500).all():
+        timestamp = audit.timestamp
+        if timestamp and timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        entries.append({
+            "id": f"audit-{audit.id}",
             "job_id": audit.job_id,
             "file_name": filename or "Deleted document",
             "actor": audit.user_email,
             "action": audit.action,
             "notes": audit.notes or audit.reviewer_comment or "",
             "escalated": bool(audit.escalation_status),
-            "timestamp": (audit.timestamp.replace(tzinfo=timezone.utc) if audit.timestamp and audit.timestamp.tzinfo is None else audit.timestamp).isoformat() if audit.timestamp else None,
-        } for audit, filename in rows]
-    }
+            "event_type": "review",
+            "timestamp": timestamp.isoformat() if timestamp else None,
+            "_sort": timestamp.timestamp() if timestamp else 0,
+        })
+
+    for event, filename in pipeline_query.order_by(PipelineEventModel.created_at.desc()).limit(500).all():
+        timestamp = event.created_at
+        if timestamp and timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        entries.append({
+            "id": f"pipeline-{event.id}",
+            "job_id": event.job_id,
+            "file_name": filename or "Deleted document",
+            "actor": "System / Document pipeline",
+            "action": event.step or "PIPELINE",
+            "notes": event.message or "",
+            "escalated": False,
+            "event_type": "pipeline",
+            "timestamp": timestamp.isoformat() if timestamp else None,
+            "_sort": timestamp.timestamp() if timestamp else 0,
+        })
+
+    if action:
+        action_filter = action.strip().casefold()
+        entries = [item for item in entries if action_filter in item["action"].casefold()]
+    if actor:
+        actor_filter = actor.strip().casefold()
+        entries = [item for item in entries if actor_filter in item["actor"].casefold()]
+    entries.sort(key=lambda item: item["_sort"], reverse=True)
+    for item in entries:
+        item.pop("_sort", None)
+
+    return {"activities": entries[:limit]}
 
 
 @router.get("/admin/users")
