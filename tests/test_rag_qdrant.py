@@ -806,16 +806,17 @@ def test_nvidia_admin_connection_test_uses_plain_chat_completion(monkeypatch):
             captured["prompt"] = prompt
             return SimpleNamespace(content="OK")
 
-    def fake_create_chat_model(provider, model, api_key, **kwargs):
+    def fake_invoke_nvidia(model, api_key, prompt, *, max_tokens):
         captured.update({
-            "provider": provider,
+            "provider": "nvidia",
             "model": model,
             "api_key": api_key,
-            **kwargs,
+            "prompt": prompt,
+            "max_tokens": max_tokens,
         })
-        return FakeNvidiaModel()
+        return "OK"
 
-    monkeypatch.setattr(admin_routes, "create_chat_model", fake_create_chat_model)
+    monkeypatch.setattr(admin_routes, "invoke_nvidia_chat_completion", fake_invoke_nvidia)
 
     admin_routes._test_dynamic_llm_connection(
         "nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", "test-key"
@@ -824,5 +825,5 @@ def test_nvidia_admin_connection_test_uses_plain_chat_completion(monkeypatch):
     assert captured["provider"] == "nvidia"
     assert captured["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
     assert captured["api_key"] == "test-key"
-    assert captured["max_completion_tokens"] == 64
+    assert captured["max_tokens"] == 64
     assert "exactly the uppercase token OK" in captured["prompt"]
