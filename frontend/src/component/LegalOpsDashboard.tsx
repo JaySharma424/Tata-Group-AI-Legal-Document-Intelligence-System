@@ -410,7 +410,7 @@ export const LegalOpsDashboard: React.FC<LegalOpsDashboardProps> = ({
             )}
 
             <div className="mt-3 divide-y divide-slate-100">
-              {filteredDocuments.slice(0, showAllDocuments ? undefined : 7).map((document) => (
+              {(showAllDocuments ? filteredDocuments : filteredDocuments.slice(0, 7)).map((document) => (
                 <button
                   type="button"
                   key={document.job_id}
