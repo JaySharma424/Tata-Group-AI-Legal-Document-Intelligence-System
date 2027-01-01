@@ -33,7 +33,7 @@ jobs:
           grep -v '^sentence-transformers' backend/requirements.txt > /tmp/backend-requirements-ci.txt
           python -m pip install -r /tmp/backend-requirements-ci.txt pytest
       - name: Run backend regression tests
-        run: python -m pytest tests/test_rag_qdrant.py tests/test_admin_authorization.py -q
+        run: python -m pytest tests/test_rag_qdrant.py tests/test_admin_authorization.py tests/test_chat_api.py -q
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
