@@ -827,7 +827,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
                         <span className="px-2 py-0.5 bg-[#002B49] rounded border border-[#004B87] text-[#00A3E0] font-mono text-[11px]">#{idx + 1}</span> {clause?.clause_type || 'General Provision'}
                       </span>
                       <span className={`px-3 py-1 rounded-md text-[10px] font-black tracking-widest border uppercase flex items-center gap-1.5 ${badgeBg}`}>
-                        {icon} Risk: {riskLevel} ({Math.round((clause?.confidence_score || 0.95) * 100)}% Vector Match)
+                        {icon} Risk: {riskLevel} ({Math.round((clause?.confidence_score || 0.95) * 100)}% Hybrid Match)
                       </span>
                     </div>
                     
