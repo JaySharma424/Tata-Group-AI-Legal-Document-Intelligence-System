@@ -851,6 +851,17 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
                       </div>
                     </div>
 
+                    {clause?.edited_text && clause.edited_text !== clause.extracted_text && (
+                      <div className="bg-emerald-950/30 border border-emerald-500/30 p-4 rounded-xl space-y-2 mt-3">
+                        <span className="text-[11px] font-black text-emerald-300 uppercase tracking-wider">
+                          Accepted Reviewer Wording
+                        </span>
+                        <div className="whitespace-pre-wrap break-words text-[12px] text-emerald-100 font-mono leading-relaxed">
+                          {clause.edited_text}
+                        </div>
+                      </div>
+                    )}
+
                     {/* AI Proposed Redline */}
                     {clause?.proposed_redline && (
                       <div className="bg-[#002B49]/40 border border-[#00A3E0]/30 p-4 rounded-xl space-y-2 mt-3">
