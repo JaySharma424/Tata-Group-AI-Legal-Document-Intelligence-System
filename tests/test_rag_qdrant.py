@@ -581,7 +581,7 @@ def test_clause_reasoning_uses_smaller_batches_to_bound_provider_latency():
     })
 
     assert len(result["final_clauses"]) == 4
-    assert reasoner.batch_sizes == [3, 1]
+    assert reasoner.batch_sizes == [4]
 
 
 
@@ -791,7 +791,8 @@ def test_nvidia_clause_reasoning_uses_plain_chat_json_and_output_token_budget(mo
     assert result[0]["rag_reference_used"] == "POLICY-LIAB-001"
     assert captured["provider"] == "nvidia"
     assert captured["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
-    assert captured["max_tokens"] == 6144
+    assert captured["max_tokens"] == 2048
+    assert captured["timeout_seconds"] == 30
     assert "Return exactly one JSON object" in captured["prompt"]
     assert "with_structured_output" not in captured["prompt"]
 
@@ -827,3 +828,35 @@ def test_nvidia_admin_connection_test_uses_plain_chat_completion(monkeypatch):
     assert captured["api_key"] == "test-key"
     assert captured["max_tokens"] == 64
     assert "exactly the uppercase token OK" in captured["prompt"]
+
+
+def test_clause_reasoning_falls_back_to_single_clauses_after_empty_batch():
+    class Normalizer:
+        def normalize_clauses(self, clauses):
+            return clauses
+
+    class Reasoner:
+        def __init__(self):
+            self.calls = []
+
+        def evaluate_risk_and_reasoning(self, clauses, **_kwargs):
+            self.calls.append(len(clauses))
+            if len(clauses) > 1:
+                raise LLMStructuredOutputError("NVIDIA returned an empty final answer.")
+            return [{**clauses[0], "risk_level": "HIGH"}]
+
+    reasoner = Reasoner()
+    clauses = [
+        {"clause_type": f"Clause {index}", "extracted_text": f"Text {index}"}
+        for index in range(4)
+    ]
+    result = document_worker._evaluate_clauses_operation({
+        "enriched_candidates": clauses,
+        "normalization_service": Normalizer(),
+        "reasoning_service": reasoner,
+        "business_unit": "Enterprise Legal",
+        "user_role": "Admin",
+    })
+
+    assert len(result["final_clauses"]) == 4
+    assert reasoner.calls == [4, 1, 1, 1, 1]
