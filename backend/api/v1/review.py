@@ -92,12 +92,13 @@ async def process_review_action(
     action_upper = payload.action.upper()
     comment_text = payload.comment or payload.comments or f"Document reviewed with status: {action_upper}"
 
-    # Final human decisions cannot be changed by a non-admin after an admin
-    # has recorded an outcome. This protects the governance decision trail.
-    if (doc.review_status or "").startswith("ADMIN_") and not check_is_admin(current_user):
+    # Once a document has an ACCEPT or REJECT decision, only an administrator
+    # may change that decision. This applies to both reviewer and admin decisions.
+    current_decision = (doc.review_status or "").strip().upper()
+    if current_decision in {"ACCEPT", "REJECT", "ADMIN_ACCEPT", "ADMIN_REJECT"} and not check_is_admin(current_user):
         raise HTTPException(
             status_code=409,
-            detail="An administrator has already decided on this document.",
+            detail="This document already has a final decision. Only an administrator can change its status.",
         )
 
     reviewer_roles = {
