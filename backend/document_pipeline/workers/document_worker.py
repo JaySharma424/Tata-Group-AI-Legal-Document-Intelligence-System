@@ -237,14 +237,14 @@ def segment_page_clauses_granular(
         return []
 
     heading_pattern = re.compile(
-        r"(?im)^[ \\t]*(?P<header>(?:"
+        r"(?im)^[ \t]*(?P<header>(?:"
         # Require numbering punctuation or a multi-level clause number;
         # "30 days after receipt" must stay part of its surrounding clause.
-        r"(?:\\d{1,3}(?:\\.\\d{1,3}){1,4}|\\d{1,3}[.)])[ \\t]+[^\\n]{1,100}"
+        r"(?:\d{1,3}(?:\.\d{1,3}){1,4}|\d{1,3}[.)])[ \t]+[^\n]{1,100}"
         r"|(?:ARTICLE|SECTION|SCHEDULE|ANNEX(?:URE)?|EXHIBIT|APPENDIX)"
-        r"[ \\t]+[A-Z0-9IVX.-]+(?:[ \\t:.-]+[^\\n]{0,100})?"
-        r"|WHEREAS\\b[^\\n]*"
-        r"))[ \\t]*$"
+        r"[ \t]+[A-Z0-9IVX.-]+(?:[ \t:.-]+[^\n]{0,100})?"
+        r"|WHEREAS\b[^\n]*"
+        r"))[ \t]*$"
     )
     headings = list(heading_pattern.finditer(document_text))
     section_bounds = []
