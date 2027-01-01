@@ -372,10 +372,10 @@ async def get_document_history(current_user: UserModel = Depends(get_current_use
             "processing_message": pipeline["processing_message"],
             "review_status": review_status,
             "ragas_scores": {
-                "faithfulness": doc.ragas_faithfulness or 0.0,
-                "answer_relevancy": doc.ragas_answer_relevancy or 0.0,
-                "context_precision": doc.ragas_context_precision or 0.0,
-                "context_recall": doc.ragas_context_recall or 0.0
+                "faithfulness": doc.ragas_faithfulness,
+                "answer_relevancy": doc.ragas_answer_relevancy,
+                "context_precision": doc.ragas_context_precision,
+                "context_recall": doc.ragas_context_recall
             }
         })
     return result
@@ -425,7 +425,9 @@ async def get_document_details(
             "category": doc.document_category,
             "created_at": str(doc.created_at),
             "ocr_confidence": doc.ocr_confidence,
+            "pages": doc.pages,
             "pages_processed": doc.pages,
+            "entities_detected": doc.entities_detected,
             "llm_model_used": doc.llm_model_used,
             "api_key_masked": "Configured" if doc.api_key_masked else "Not configured",
             "ragas_faithfulness": doc.ragas_faithfulness,
@@ -439,6 +441,7 @@ async def get_document_details(
                 "id": c.id,
                 "clause_type": c.clause_type,
                 "extracted_text": c.extracted_text,
+                "edited_text": c.edited_text,
                 "confidence_score": c.confidence_score,
                 "risk_level": c.risk_level,
                 "risk_rationale": c.risk_rationale,
@@ -467,16 +470,17 @@ async def export_remediation_docx(
         {
             "clause_type": c.clause_type,
             "extracted_text": c.extracted_text,
+            "accepted_text": c.edited_text,
             "risk_level": c.risk_level,
             "risk_rationale": c.risk_rationale,
-            "rag_reference_used": c.rag_reference_used or "POL-IND-2026-01",
+            "rag_reference_used": c.rag_reference_used or "N/A",
             "proposed_redline": c.proposed_redline
         }
         for c in clauses
     ]
 
     safe_filename = sanitize_text(doc.filename).replace(" ", "_")
-    docx_path = os.path.join(REPORTS_DIR, f"Schedule_of_Deviations_{safe_filename}.docx")
+    docx_path = os.path.join(REPORTS_DIR, f"Schedule_of_Deviations_{job_id}_{safe_filename}.docx")
     docx_remediation_service.generate_schedule_of_deviations(doc_data, clause_list, docx_path)
 
     return FileResponse(
@@ -503,11 +507,30 @@ async def export_document_pdf(
         "ocr_confidence": doc.ocr_confidence,
         "pages": doc.pages
     }
-    clause_list = [{"clause_type": c.clause_type, "extracted_text": c.extracted_text, "risk_level": c.risk_level, "risk_rationale": c.risk_rationale} for c in clauses]
-    audit_list = [{"reviewer": a.user_email, "action": a.action} for a in audits]
+    clause_list = [
+        {
+            "clause_type": c.clause_type,
+            "extracted_text": c.extracted_text,
+            "accepted_text": c.edited_text,
+            "risk_level": c.risk_level,
+            "risk_rationale": c.risk_rationale,
+            "rag_reference_used": c.rag_reference_used or "N/A",
+            "proposed_redline": c.proposed_redline,
+        }
+        for c in clauses
+    ]
+    audit_list = [
+        {
+            "reviewer": a.user_email,
+            "action": a.action,
+            "comments": a.notes or a.reviewer_comment or "",
+            "timestamp": a.timestamp.isoformat() if a.timestamp else "",
+        }
+        for a in audits
+    ]
 
     safe_filename = sanitize_text(doc.filename).replace(" ", "_")
-    pdf_path = os.path.join(REPORTS_DIR, f"Audit_Report_{safe_filename}.pdf")
+    pdf_path = os.path.join(REPORTS_DIR, f"Audit_Report_{job_id}_{safe_filename}.pdf")
     report_service.generate_compliance_pdf(doc_data, clause_list, audit_list, pdf_path)
 
     return FileResponse(pdf_path, media_type='application/pdf', filename=f"Audit_Report_{safe_filename}.pdf")
