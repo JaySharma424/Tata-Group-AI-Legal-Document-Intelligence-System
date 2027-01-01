@@ -17,7 +17,7 @@ from backend.services.rag_service import RAGKnowledgeService
 
 router = APIRouter()
 
-DEFAULT_SCORECARD_PATH = Path(__file__).resolve().parents[3] / "tests" / "ai_output_tests" / "ragas_gemini_scorecard.csv"
+DEFAULT_SCORECARD_PATH = Path(os.getenv("RAGAS_SCORECARD_PATH", "/tmp/tata-ai/ragas_scorecard.csv"))
 SCORECARD_CSV_PATH = Path(os.getenv("RAGAS_SCORECARD_PATH", DEFAULT_SCORECARD_PATH))
 
 @lru_cache(maxsize=1)
@@ -78,11 +78,15 @@ def get_pipeline_observability(db: Session, business_unit: str = None):
     }
 
 def execute_ragas_async():
+    # Evaluation is run only from the backend package; production images do
+    # not include the test suite. The endpoint returns a failure state if the
+    # evaluator is unavailable instead of falsely claiming completion.
     try:
-        from tests.ai_output_tests.ragas_eval_gemini import run_evaluation
-        run_evaluation()
-    except Exception as e:
-        print(f"[ERROR] Asynchronous RAGAS evaluation execution failed: {e}")
+        from backend.services.ragas_evaluator import run_evaluation
+        run_evaluation(str(SCORECARD_CSV_PATH))
+    except Exception:
+        import logging
+        logging.exception("RAGAS evaluation failed.")
 
 @router.get("/telemetry")
 async def get_legal_ops_telemetry(
@@ -112,7 +116,11 @@ async def get_legal_ops_telemetry(
         audit_query = audit_query.filter(DocumentModel.business_unit == scoped_business_unit)
 
     total_documents = document_query.count()
-    avg_confidence = document_query.with_entities(func.avg(DocumentModel.ocr_confidence)).scalar() or 0.0
+    processed_query = document_query.join(
+        PipelineEventModel,
+        DocumentModel.job_id == PipelineEventModel.job_id,
+    ).filter(PipelineEventModel.step == "COMPLETED")
+    avg_confidence = processed_query.with_entities(func.avg(DocumentModel.ocr_confidence)).scalar() or 0.0
     manual_review_count = document_query.filter(DocumentModel.requires_manual_review.is_(True)).count()
 
     high_risk_count = clause_query.filter(ClauseModel.risk_level == "HIGH").count()
@@ -120,7 +128,10 @@ async def get_legal_ops_telemetry(
     low_risk_count = clause_query.filter(ClauseModel.risk_level == "LOW").count()
 
     total_audits = audit_query.count()
-    escalations = audit_query.filter(AuditLogModel.action.ilike("%ESCALATE%")).count()
+    escalations = audit_query.filter(
+        (AuditLogModel.action.ilike("%ESCALATE%"))
+        | (AuditLogModel.action.ilike("%MANUAL_REVIEW%"))
+    ).count()
     acceptances = audit_query.filter(AuditLogModel.action.ilike("%ACCEPT%")).count()
     rejections = audit_query.filter(AuditLogModel.action.ilike("%REJECT%")).count()
 
@@ -152,6 +163,8 @@ async def trigger_ragas_evaluation(
     background_tasks: BackgroundTasks,
     current_user: UserModel = Depends(get_current_user)
 ):
+    if not check_is_admin(current_user):
+        raise HTTPException(status_code=403, detail="Administrator access required for RAGAS evaluation.")
     background_tasks.add_task(execute_ragas_async)
     return {
         "status": "initiated",
@@ -159,7 +172,9 @@ async def trigger_ragas_evaluation(
     }
 
 @router.get("/ragas/results")
-async def get_ragas_results():
+async def get_ragas_results(current_user: UserModel = Depends(get_current_user)):
+    if not check_is_admin(current_user):
+        raise HTTPException(status_code=403, detail="Administrator access required.")
     if not SCORECARD_CSV_PATH.exists():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, 
@@ -179,10 +194,12 @@ async def get_ragas_results():
             "detailed_scores": records
         }
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to read evaluation report: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to read evaluation report.")
 
 @router.get("/ragas/download")
-async def download_ragas_scorecard():
+async def download_ragas_scorecard(current_user: UserModel = Depends(get_current_user)):
+    if not check_is_admin(current_user):
+        raise HTTPException(status_code=403, detail="Administrator access required.")
     if not SCORECARD_CSV_PATH.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scorecard file does not exist.")
     return FileResponse(path=str(SCORECARD_CSV_PATH), media_type='text/csv', filename="ragas_scorecard.csv")

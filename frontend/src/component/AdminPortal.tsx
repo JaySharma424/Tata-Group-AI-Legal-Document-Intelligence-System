@@ -52,6 +52,17 @@ interface PendingUserRecord {
   created_at: string;
 }
 
+interface ManagedUserRecord {
+  id: number;
+  full_name: string;
+  email: string;
+  business_unit: string;
+  role: string;
+  approval_status: string;
+  is_active: boolean;
+  created_at: string;
+}
+
 const DEFAULT_PROVIDER_SCOPE = '__default__';
 
 const BUSINESS_UNITS = [
@@ -78,9 +89,9 @@ const APPROVAL_ROLES: ApprovalRole[] = [
 
 const PROVIDER_DEFAULTS = {
   nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-  gemini: 'gemini-2.0-flash-lite',
+  gemini: 'gemini-4-hydrogen',
   openai: 'gpt-4o-mini',
-  claude: 'claude-3-5-sonnet-latest',
+  claude: 'claude-sonnet-5-6',
 };
 
 export type AdminPortalSection = 'multiuser_directory' | 'llm_key_setting' | 'user_approval';
@@ -144,11 +155,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
   const [pendingUsers, setPendingUsers] = useState<PendingUserRecord[]>([]);
   const [pendingUsersLoading, setPendingUsersLoading] = useState(false);
   const [approvingUserId, setApprovingUserId] = useState<number | null>(null);
+  const [managedUsers, setManagedUsers] = useState<ManagedUserRecord[]>([]);
+  const [managedUsersLoading, setManagedUsersLoading] = useState(false);
+  const [userStatusUpdating, setUserStatusUpdating] = useState<number | null>(null);
 
   // Inspection Modal
   const [inspectDoc, setInspectDoc] = useState<AdminDocRecord | null>(null);
   const [docClauses, setDocClauses] = useState<any[]>([]);
   const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
   
   const [actionSubmitting, setActionSubmitting] = useState<string | null>(null);
 
@@ -165,6 +180,44 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
       setLoading(false);
     }
   }, []);
+
+  const fetchManagedUsers = useCallback(async () => {
+    if (!isOwner) return;
+    setManagedUsersLoading(true);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      const response = await axios.get(`${API_BASE_URL}/admin/users`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setManagedUsers(response.data.users || []);
+    } catch (error) {
+      console.error('Failed to load managed user accounts:', error);
+    } finally {
+      setManagedUsersLoading(false);
+    }
+  }, [isOwner]);
+
+  const handleUserStatusChange = async (user: ManagedUserRecord) => {
+    const nextActive = !user.is_active;
+    const verb = nextActive ? 'enable' : 'disable';
+    if (!window.confirm(`Are you sure you want to ${verb} ${user.email}?`)) return;
+    setUserStatusUpdating(user.id);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      await axios.post(`${API_BASE_URL}/admin/users/${user.id}/status`, {
+        is_active: nextActive,
+      }, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setManagedUsers((items) => items.map((item) => (
+        item.id === user.id ? { ...item, is_active: nextActive } : item
+      )));
+    } catch (error: any) {
+      alert(error.response?.data?.detail || 'Could not update this account.');
+    } finally {
+      setUserStatusUpdating(null);
+    }
+  };
 
   const fetchPendingUsers = useCallback(async () => {
     if (!isOwner) return;
@@ -264,7 +317,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
 
   useEffect(() => {
     fetchAdminDocuments();
-    if (isOwner) void fetchPendingUsers();
+    if (isOwner) {
+      void fetchPendingUsers();
+      void fetchManagedUsers();
+    }
     axios.get(`${API_BASE_URL}/auth/business-units`)
       .then((response) => {
         const units = response.data?.business_units;
@@ -283,7 +339,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
     return () => {
       window.removeEventListener('audit_updated', handleAuditUpdate);
     };
-  }, [fetchAdminDocuments, fetchPendingUsers, isOwner]);
+  }, [fetchAdminDocuments, fetchPendingUsers, fetchManagedUsers, isOwner]);
   const handleSetGlobalDefault = async () => {
     if (!window.confirm(
       `Use the active ${selectedProvider} provider for ${selectedBusinessUnit} as the default for business units without their own override?`
@@ -464,7 +520,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
     setActionSubmitting(docId);
     try {
       const token = sessionStorage.getItem('access_token');
-      const currentUser = sessionStorage.getItem('user_email') || 'admin@tata.com';
+      let currentUser = 'unknown';
+      try {
+        currentUser = JSON.parse(sessionStorage.getItem('user') || '{}').email || 'unknown';
+      } catch {
+        currentUser = 'unknown';
+      }
       
       await axios.post(`${API_BASE_URL}/review/admin/review/action`, {
         job_id: docId,
@@ -493,6 +554,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
 
   const handleInspectDocument = async (doc: AdminDocRecord) => {
     setInspectDoc(doc);
+    setDocClauses([]);
+    setInspectError(null);
     setInspectLoading(true);
     try {
       const token = sessionStorage.getItem('access_token');
@@ -500,8 +563,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
         headers: { Authorization: `Bearer ${token}` }
       });
       setDocClauses(response.data.clauses || []);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to inspect document clauses:', err);
+      setDocClauses([]);
+      setInspectError(err.response?.data?.detail || 'Could not load this document. No previous document data is shown.');
     } finally {
       setInspectLoading(false);
     }
@@ -509,9 +574,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
 
   const filteredDocs = documents.filter(doc => {
     const matchesBu = filterBu === 'ALL' || doc.business_unit === filterBu;
+    const storedStatus = String(doc.status || '').toUpperCase();
+    const statusAliases: Record<string, string[]> = {
+      ACCEPT: ['ACCEPT', 'ADMIN_ACCEPT', 'APPROVED'],
+      REJECT: ['REJECT', 'ADMIN_REJECT', 'REJECTED'],
+      MANUAL_REVIEW: ['MANUAL_REVIEW', 'ADMIN_MANUAL_REVIEW', 'ESCALATE'],
+      PENDING_REVIEW: ['PENDING_REVIEW', 'PENDING'],
+    };
     const matchesStatus = filterStatus === 'ALL'
-      || doc.status === filterStatus
-      || doc.processing_status === filterStatus;
+      || doc.processing_status === filterStatus
+      || (statusAliases[filterStatus] || [filterStatus]).includes(storedStatus);
     const matchesSearch = doc.file_name.toLowerCase().includes(searchQuery.toLowerCase()) || 
                           doc.uploader_email.toLowerCase().includes(searchQuery.toLowerCase());
     return matchesBu && matchesStatus && matchesSearch;
@@ -651,6 +723,47 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
                       className="rounded-lg border border-rose-500/50 bg-rose-500/10 px-4 py-2 text-xs font-black uppercase tracking-wide text-rose-300 disabled:opacity-50"
                     >
                       {approvingUserId === user.id ? 'Processing…' : 'Reject & delete'}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {adminTab === 'user_approvals' && isOwner && (
+        <section className="space-y-4 rounded-2xl border border-[#002B49] bg-[#00182C] p-5">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-lg font-black text-white">Approved user accounts</h2>
+              <p className="text-xs text-slate-400">Disabled accounts cannot sign in or access protected APIs. Historical documents and audit records are retained.</p>
+            </div>
+            <button onClick={() => void fetchManagedUsers()} disabled={managedUsersLoading} className="rounded-lg border border-[#004B87] bg-[#002B49] p-2 text-[#00A3E0]" aria-label="Refresh user accounts">
+              <RefreshCw className={`h-4 w-4 ${managedUsersLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+          {managedUsersLoading ? (
+            <p className="text-sm text-slate-400">Loading accounts…</p>
+          ) : (
+            <div className="space-y-2">
+              {managedUsers.filter((item) => item.approval_status === 'APPROVED').map((account) => (
+                <article key={account.id} className="flex flex-col gap-3 rounded-xl border border-[#002B49] p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="font-bold text-white">{account.full_name}</p>
+                    <p className="text-xs text-slate-300">{account.email}</p>
+                    <p className="text-[11px] text-slate-500">{account.business_unit} · {account.role}</p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className={`rounded-md px-2 py-1 text-[10px] font-bold uppercase ${account.is_active ? 'bg-emerald-500/10 text-emerald-300' : 'bg-rose-500/10 text-rose-300'}`}>
+                      {account.is_active ? 'Active' : 'Disabled'}
+                    </span>
+                    <button
+                      onClick={() => void handleUserStatusChange(account)}
+                      disabled={userStatusUpdating !== null}
+                      className={`rounded-lg border px-3 py-2 text-xs font-bold disabled:opacity-50 ${account.is_active ? 'border-rose-500/40 text-rose-300' : 'border-emerald-500/40 text-emerald-300'}`}
+                    >
+                      {userStatusUpdating === account.id ? 'Saving…' : account.is_active ? 'Disable account' : 'Enable account'}
                     </button>
                   </div>
                 </article>
@@ -802,8 +915,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
                           <td className="p-4">
                             <div className="font-bold text-slate-200">{doc.file_name}</div>
                             <div className="text-[10px] text-slate-400 mt-0.5 flex gap-2">
-                              <span>{doc.page_count} Pages</span> • 
-                              <span>OCR Quality: {Math.round(doc.ocr_confidence || 95)}%</span>
+                              <span>{doc.page_count ?? '—'} Pages</span> • 
+                              <span>OCR Quality: {doc.ocr_confidence > 0 ? `${Math.round(doc.ocr_confidence)}%` : 'Not available'}</span>
                             </div>
                           </td>
 
@@ -815,7 +928,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
                           </td>
 
                           <td className="p-4 text-center">
-                            {doc.high_risk_count > 0 ? (
+                            {processingStatus !== 'COMPLETED' || doc.clauses_count === 0 ? (
+                              <span className="px-2.5 py-1 bg-slate-500/10 border border-slate-500/30 text-slate-400 rounded-md font-bold text-[10px]">
+                                Not analyzed
+                              </span>
+                            ) : doc.high_risk_count > 0 ? (
                               <span className="px-2.5 py-1 bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-md font-bold text-[10px] inline-flex items-center gap-1">
                                 <AlertTriangle className="w-3 h-3" /> {doc.high_risk_count} High Risk
                               </span>
@@ -1045,6 +1162,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
 
             {/* Action Buttons */}
             <div className="flex flex-wrap gap-4 pt-2">
+              {selectedBusinessUnit !== DEFAULT_PROVIDER_SCOPE && activeConfigSource === 'admin_override' && (
+                <button
+                  type="button"
+                  onClick={handleSetGlobalDefault}
+                  disabled={configSaving}
+                  className="flex-1 border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 font-bold py-3.5 rounded-xl transition-all text-xs uppercase tracking-wider disabled:opacity-40"
+                >
+                  Make Global Default
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleUseGlobalDefault}

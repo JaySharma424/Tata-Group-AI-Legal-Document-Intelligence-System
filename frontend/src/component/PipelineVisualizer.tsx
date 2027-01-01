@@ -14,14 +14,21 @@ interface PipelineVisualizerProps {
   isAnalyzing: boolean;
   activeStage?: number;
   statusMessage?: string;
+  providerLabel?: string;
+  transport?: 'websocket' | 'polling';
 }
 
 export const PipelineVisualizer: React.FC<PipelineVisualizerProps> = ({ 
   isAnalyzing, 
   activeStage: propActiveStage = 1,
-  statusMessage = "Processing legal document pipeline..."
+  statusMessage = "Processing legal document pipeline...",
+  providerLabel = "Configured provider",
+  transport = "polling",
 }) => {
   const [currentStage, setCurrentStage] = useState<number>(propActiveStage);
+  const visibleStages = pipelineStages.map((stage) => stage.id === 4
+    ? { ...stage, label: `Batch Reasoning & Automated Policy Redlines (${providerLabel})...` }
+    : stage);
 
   useEffect(() => {
     if (propActiveStage) {
@@ -43,12 +50,12 @@ export const PipelineVisualizer: React.FC<PipelineVisualizerProps> = ({
           <Loader2 className="w-4 h-4 animate-spin" /> Live V2 Async Streaming Execution
         </h3>
         <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded">
-          WebSocket Live
+          {transport === 'websocket' ? 'WebSocket connected' : 'Polling status'}
         </span>
       </div>
 
       <div className="space-y-3.5">
-        {pipelineStages.map((stage) => {
+        {visibleStages.map((stage) => {
           const Icon = stage.icon;
           const isActive = currentStage === stage.id;
           const isDone = currentStage > stage.id;

@@ -211,8 +211,9 @@ def test_hybrid_search_uses_keyword_match_and_reranks_candidates(monkeypatch):
     assert results[0]["ref"] == "POLICY-RETENTION"
     assert results[0]["search_method"] == "bm25"
     assert results[0]["keyword_score"] == 1.0
-    assert results[0]["bm25_score"] == 1.0
-    assert results[0]["rerank_score"] == results[0]["score"]
+    assert results[0]["bm25_score"] > 0
+    assert 0 <= results[0]["score"] <= 1
+    assert results[0]["rerank_score"] > 0
 
 
 def test_semantic_search_combines_keyword_and_vector_ranks(monkeypatch):

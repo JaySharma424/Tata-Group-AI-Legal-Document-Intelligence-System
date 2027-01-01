@@ -1,4 +1,5 @@
 import os
+import json
 import re
 import math
 import asyncio
@@ -126,3 +127,68 @@ def generate_ragas_scorecard(clauses: List[Dict[str, Any]]) -> Dict[str, float]:
     except Exception as e:
         print(f"[WARN] Evaluation failed: {e}")
         return {}
+
+def run_evaluation(output_path: str) -> Dict[str, float]:
+    """Run the packaged offline benchmark and persist real RAGAS measurements.
+
+    The benchmark data ships under backend/data/evaluation so production
+    deployments do not import the tests package or depend on test files.
+    Empty/failed evaluations raise instead of being converted into 0.0 scores.
+    """
+    dataset_path = (
+        __import__("pathlib").Path(__file__).resolve().parents[1]
+        / "data" / "evaluation" / "ragas_eval_dataset.json"
+    )
+    if not dataset_path.is_file():
+        raise FileNotFoundError("Packaged RAGAS evaluation dataset is missing.")
+    with dataset_path.open("r", encoding="utf-8") as source:
+        rows = json.load(source)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("RAGAS evaluation dataset is empty or invalid.")
+
+    config = get_llm_config()
+    google_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    if not google_key:
+        raise RuntimeError("GEMINI_API_KEY is required for the RAGAS benchmark evaluator.")
+    eval_model = (os.getenv("RAGAS_LLM_MODEL") or "gemini-4-hydrogen").strip()
+    embedding_model = (os.getenv("RAGAS_EMBEDDING_MODEL") or "gemini-embedding-2").strip()
+
+    base_llm = ChatGoogleGenerativeAI(
+        model=eval_model,
+        google_api_key=google_key,
+        temperature=0,
+    )
+    evaluator_llm = RateLimitedLLM(llm=base_llm)
+    evaluator_embeddings = GoogleGenerativeAIEmbeddings(
+        model=embedding_model,
+        google_api_key=google_key,
+    )
+    dataset = Dataset.from_list(rows)
+    metrics = [faithfulness, answer_relevancy, context_precision, context_recall]
+    for metric in metrics:
+        metric.llm = evaluator_llm
+        if hasattr(metric, "embeddings"):
+            metric.embeddings = evaluator_embeddings
+
+    result = evaluate(
+        dataset=dataset,
+        metrics=metrics,
+        run_config=RunConfig(timeout=90, max_retries=2, max_workers=2),
+        raise_exceptions=False,
+    )
+    frame = result.to_pandas()
+    names = ["faithfulness", "answer_relevancy", "context_precision", "context_recall"]
+    summary = {}
+    for name in names:
+        if name not in frame:
+            continue
+        values = frame[name].dropna()
+        if not values.empty:
+            summary[name] = round(float(values.mean()), 4)
+    if not summary:
+        raise RuntimeError("RAGAS produced no valid metric values.")
+    from pathlib import Path
+    destination = Path(output_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_csv(destination, index=False)
+    return summary

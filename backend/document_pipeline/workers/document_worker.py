@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from backend.database import SessionLocal
 from backend.models import DocumentModel, DocumentPageModel, ClauseModel, PipelineEventModel
-from backend.services.rag_service import RAGKnowledgeService
+from backend.services.rag_service import MIN_POLICY_RELEVANCE_SCORE, RAGKnowledgeService
 from backend.document_pipeline.normalization.normalization_service import ClauseNormalizationService
 from backend.document_pipeline.clause_extraction.reasoning_service import (
     LegalReasoningService,
@@ -126,8 +126,11 @@ def extract_text_and_confidence_all_pages(file_path: str, filename: str) -> tupl
                     pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
                     image = Image.open(io.BytesIO(pixmap.tobytes("png")))
                     page_text = pytesseract.image_to_string(image).strip()
+                # Blank separators are common in scanned agreements. Preserve
+                # original page numbers but do not fail the whole PDF for one blank page.
                 if not page_text:
-                    raise RuntimeError(f"No readable text was extracted from page {page_idx + 1}.")
+                    logger.info("Skipping blank/unreadable PDF page %s during OCR.", page_idx + 1)
+                    continue
                 pages_data.append({
                     "page": page_idx + 1,
                     "text": page_text,
@@ -138,13 +141,30 @@ def extract_text_and_confidence_all_pages(file_path: str, filename: str) -> tupl
     elif ext == ".docx":
         import docx
 
+        from docx.text.paragraph import Paragraph
+        from docx.table import Table
+
         document = docx.Document(file_path)
-        blocks = [paragraph.text.strip() for paragraph in document.paragraphs if paragraph.text.strip()]
-        for table in document.tables:
-            blocks.extend(
-                " | ".join(cell.text.strip() for cell in row.cells)
-                for row in table.rows
-            )
+        blocks = []
+        # Preserve paragraph/table order as it appears in the DOCX body.
+        for child in document.element.body.iterchildren():
+            if child.tag.endswith("}p"):
+                value = Paragraph(child, document).text.strip()
+                if value:
+                    blocks.append(value)
+            elif child.tag.endswith("}tbl"):
+                table = Table(child, document)
+                for row in table.rows:
+                    value = " | ".join(cell.text.strip() for cell in row.cells).strip()
+                    if value:
+                        blocks.append(value)
+        # Header and footer content can include document identifiers and
+        # execution information relevant to the review.
+        for section_index, section in enumerate(document.sections, start=1):
+            for label, part in (("Header", section.header), ("Footer", section.footer)):
+                values = [p.text.strip() for p in part.paragraphs if p.text.strip()]
+                if values:
+                    blocks.append(f"[Section {section_index} {label}] " + " | ".join(values))
         content = "\n".join(blocks).strip()
         if not content:
             raise RuntimeError("No readable text was found in the DOCX document.")
@@ -154,8 +174,13 @@ def extract_text_and_confidence_all_pages(file_path: str, filename: str) -> tupl
             "confidence": calculate_deterministic_page_ocr_confidence(content, ext),
         }]
     elif ext in {".txt", ".csv"}:
-        with open(file_path, "r", encoding="utf-8-sig") as source:
-            content = source.read().strip()
+        try:
+            with open(file_path, "r", encoding="utf-8-sig") as source:
+                content = source.read().strip()
+        except UnicodeDecodeError:
+            # Many legacy contract exports are Windows-1252/Latin-1.
+            with open(file_path, "r", encoding="cp1252", errors="replace") as source:
+                content = source.read().strip()
         if not content:
             raise RuntimeError("The uploaded document contains no readable text.")
         pages_data = [{
@@ -213,7 +238,9 @@ def segment_page_clauses_granular(
 
     heading_pattern = re.compile(
         r"(?im)^[ \t]*(?P<header>(?:"
-        r"\d{1,3}(?:\.\d{1,3}){0,4}[.)]?[ \t]+[^\n]{1,100}"
+        # Require numbering punctuation or a multi-level clause number;
+        # "30 days after receipt" must stay part of its surrounding clause.
+        r"(?:\d{1,3}(?:\.\d{1,3}){1,4}|\d{1,3}[.)])[ \t]+[^\n]{1,100}"
         r"|(?:ARTICLE|SECTION|SCHEDULE|ANNEX(?:URE)?|EXHIBIT|APPENDIX)"
         r"[ \t]+[A-Z0-9IVX.-]+(?:[ \t:.-]+[^\n]{0,100})?"
         r"|WHEREAS\b[^\n]*"
@@ -236,7 +263,7 @@ def segment_page_clauses_granular(
         leading_whitespace = len(raw_section_text) - len(raw_section_text.lstrip())
         section_start += leading_whitespace
         section_text = raw_section_text.strip()
-        if len(section_text) < 20:
+        if not section_text:
             continue
         local_chunks = []
         cursor = 0
@@ -408,7 +435,7 @@ def _segment_clauses_operation(state: dict) -> dict:
 
 def _retrieve_policies_operation(state: dict) -> dict:
     enriched_candidates = []
-    similarity_floor = 0.20
+    similarity_floor = MIN_POLICY_RELEVANCE_SCORE
 
     for chunk in state["structured_chunks"]:
         policy_query = rephrase_clause_for_policy_retrieval(chunk["header"], chunk["text"])

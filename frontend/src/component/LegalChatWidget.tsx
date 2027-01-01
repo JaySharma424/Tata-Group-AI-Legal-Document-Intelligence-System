@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import axios from 'axios';
-import { Bot, Send, X, Maximize2, Minimize2, Loader2, Award, Sparkles } from 'lucide-react';
+import { Send, X, Maximize2, Minimize2, Loader2, Award } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 
 interface ChatMessage {
@@ -42,11 +42,17 @@ export function LegalChatWidget({ currentDocumentId }: { currentDocumentId?: str
         text: msg.text
       }));
 
+      const token = sessionStorage.getItem('access_token');
+      if (!token) {
+        throw new Error('Your session has expired. Sign in again to use the legal assistant.');
+      }
       const response = await axios.post(`${API_BASE_URL}/chat/query`, {
         query: userText,
-        user_id: "demo_user@tata.com",
         document_id: currentDocumentId || null,
         chat_history: backendHistory
+      }, {
+        headers: { Authorization: `Bearer ${token}` },
+        timeout: 60000,
       });
 
       setMessages(prev => [...prev, { role: 'assistant', text: response.data.answer }]);
@@ -118,7 +124,13 @@ export function LegalChatWidget({ currentDocumentId }: { currentDocumentId?: str
                 ? 'bg-[#002B49] text-white rounded-br-none border border-[#004B87]' 
                 : 'bg-[#00182C] text-slate-200 rounded-bl-none border border-[#002B49]'
             }`}>
-              <div dangerouslySetInnerHTML={{ __html: msg.text.replace(/\n/g, '<br/>').replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>') }} />
+              <div className="whitespace-pre-wrap break-words">
+                {msg.text.split(/\*\*(.*?)\*\*/g).map((part, partIndex) =>
+                  partIndex % 2 === 1
+                    ? <strong key={partIndex}>{part}</strong>
+                    : part
+                )}
+              </div>
             </div>
           </div>
         ))}

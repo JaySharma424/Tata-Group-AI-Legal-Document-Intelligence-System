@@ -25,3 +25,11 @@ build/
 # Cache
 .pytest_cache/
 .ipynb_checkpoints/
+# Runtime user data and generated documents
+backend/data/uploads/
+backend/storage/uploads/
+backend/storage/reports/
+backend/storage/qdrant_db/
+*.db
+*.sqlite
+*.sqlite3

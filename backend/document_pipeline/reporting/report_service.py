@@ -79,16 +79,22 @@ class ReportService:
             safe_risk = html.escape(risk_level)
             safe_text = html.escape(str(clause.get('extracted_text', '')))
             safe_rationale = html.escape(str(clause.get('risk_rationale', 'N/A')))
+            safe_redline = html.escape(str(clause.get('proposed_redline') or 'No AI redline proposed.'))
+            safe_accepted = html.escape(str(clause.get('accepted_text') or 'Not edited by reviewer.'))
 
             clause_box_data = [
                 [Paragraph(f"<b>#{idx}: {safe_type}</b>", styles['Normal']), Paragraph(f"<b>Risk: {safe_risk}</b>", ParagraphStyle('Risk', parent=styles['Normal'], textColor=risk_color))],
-                [Paragraph(f"<b>Text:</b> {safe_text}", styles['Normal']), ""],
-                [Paragraph(f"<b>Rationale:</b> {safe_rationale}", styles['Normal']), ""]
+                [Paragraph(f"<b>Original Text:</b> {safe_text}", styles['Normal']), ""],
+                [Paragraph(f"<b>Rationale:</b> {safe_rationale}", styles['Normal']), ""],
+                [Paragraph(f"<b>AI Proposed Redline:</b> {safe_redline}", styles['Normal']), ""],
+                [Paragraph(f"<b>Reviewer Accepted Text:</b> {safe_accepted}", styles['Normal']), ""],
             ]
             clause_table = Table(clause_box_data, colWidths=[400, 120])
             clause_table.setStyle(TableStyle([
                 ('SPAN', (0,1), (1,1)),
                 ('SPAN', (0,2), (1,2)),
+                ('SPAN', (0,3), (1,3)),
+                ('SPAN', (0,4), (1,4)),
                 ('BACKGROUND', (0,0), (-1,-1), colors.HexColor('#ffffff')),
                 ('BOX', (0,0), (-1,-1), 1, colors.HexColor('#e2e8f0')),
                 ('PADDING', (0,0), (-1,-1), 8),
@@ -102,29 +108,42 @@ class ReportService:
         story.append(Paragraph("Human Governance & Audit Sign-Offs", section_heading))
 
         if audits:
-            audit_headers = [
-                [Paragraph("<b>Reviewer Identity</b>", styles['Normal']), Paragraph("<b>Governance Action</b>", styles['Normal'])]
-            ]
+            audit_headers = [[
+                Paragraph("<b>Reviewer</b>", styles['Normal']),
+                Paragraph("<b>Governance Action</b>", styles['Normal']),
+                Paragraph("<b>Comments</b>", styles['Normal']),
+                Paragraph("<b>Timestamp</b>", styles['Normal']),
+            ]]
             audit_data = []
-            
             for audit in audits:
                 if not audit:
                     continue
-                action_str = str(audit.get('action', 'ACCEPT')).upper()
-                action_color = colors.HexColor('#065f46') if action_str in ['ACCEPT', 'APPROVE'] else colors.HexColor('#991b1b')
-                action_p = Paragraph(f"<b>{html.escape(action_str)}</b>", ParagraphStyle('Action', parent=styles['Normal'], textColor=action_color))
-                reviewer_str = html.escape(str(audit.get('reviewer', 'reviewer@tata.com')))
-                
+                action_str = str(audit.get('action', '') or 'UNKNOWN').upper()
+                if action_str in {'ACCEPT', 'APPROVE', 'APPROVED', 'ADMIN_ACCEPT'}:
+                    action_color = colors.HexColor('#065f46')
+                elif action_str in {'REJECT', 'REJECTED', 'ADMIN_REJECT'}:
+                    action_color = colors.HexColor('#991b1b')
+                else:
+                    action_color = colors.HexColor('#92400e')
+                action_p = Paragraph(
+                    f"<b>{html.escape(action_str)}</b>",
+                    ParagraphStyle('Action', parent=styles['Normal'], textColor=action_color),
+                )
+                reviewer_str = html.escape(str(audit.get('reviewer') or 'Unknown reviewer'))
+                comments_str = html.escape(str(audit.get('comments') or ''))
+                timestamp_str = html.escape(str(audit.get('timestamp') or ''))
                 audit_data.append([
-                    Paragraph(reviewer_str, styles['Normal']), 
-                    action_p
+                    Paragraph(reviewer_str, styles['Normal']),
+                    action_p,
+                    Paragraph(comments_str, styles['Normal']),
+                    Paragraph(timestamp_str, styles['Normal']),
                 ])
-            
-            audit_table = Table(audit_headers + audit_data, colWidths=[260, 260])
+            audit_table = Table(audit_headers + audit_data, colWidths=[115, 105, 190, 110], repeatRows=1)
             audit_table.setStyle(TableStyle([
                 ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#f1f5f9')),
                 ('BOX', (0,0), (-1,-1), 1, colors.HexColor('#cbd5e1')),
                 ('INNERGRID', (0,0), (-1,-1), 0.5, colors.HexColor('#e2e8f0')),
+                ('VALIGN', (0,0), (-1,-1), 'TOP'),
                 ('PADDING', (0,0), (-1,-1), 6),
             ]))
             story.append(audit_table)

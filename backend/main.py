@@ -15,24 +15,45 @@ load_dotenv()
 Base.metadata.create_all(bind=engine)
 
 def ensure_database_schema_upgrades():
-    """Automatically adds missing columns to live PostgreSQL tables without manual migrations."""
+    """Apply idempotent column additions on PostgreSQL and SQLite."""
+    migrations = {
+        "extracted_clauses": {
+            "proposed_redline": "TEXT",
+            "rag_reference_used": "VARCHAR(255) DEFAULT 'POL-IND-2026-01'",
+        },
+        "documents": {
+            "review_status": "VARCHAR(80) NOT NULL DEFAULT 'PENDING_REVIEW'",
+        },
+    }
     try:
         with engine.begin() as connection:
-            connection.execute(text("""
-                ALTER TABLE extracted_clauses 
-                ADD COLUMN IF NOT EXISTS proposed_redline TEXT;
-            """))
-            connection.execute(text("""
-                ALTER TABLE extracted_clauses 
-                ADD COLUMN IF NOT EXISTS rag_reference_used VARCHAR(255) DEFAULT 'POL-IND-2026-01';
-            """))
-            connection.execute(text("""
-                ALTER TABLE documents
-                ADD COLUMN IF NOT EXISTS review_status VARCHAR(80) NOT NULL DEFAULT 'PENDING_REVIEW';
-            """))
-            print("✅ Database schema verified: document review status and clause metadata columns exist.")
-    except Exception as e:
-        print(f"⚠️ Schema migration notice: {e}")
+            for table_name, columns in migrations.items():
+                existing = {
+                    column["name"]
+                    for column in inspect(connection).get_columns(table_name)
+                }
+                for column_name, column_ddl in columns.items():
+                    if column_name not in existing:
+                        connection.execute(text(
+                            f"ALTER TABLE {table_name} ADD COLUMN {column_name} {column_ddl}"
+                        ))
+            # RAGAS values are NULL until a real evaluation has been run.
+            if "documents" in inspect(connection).get_table_names():
+                connection.execute(text("""
+                    UPDATE documents
+                    SET ragas_faithfulness = NULL,
+                        ragas_answer_relevancy = NULL,
+                        ragas_context_precision = NULL,
+                        ragas_context_recall = NULL
+                    WHERE COALESCE(ragas_faithfulness, 0) = 0
+                      AND COALESCE(ragas_answer_relevancy, 0) = 0
+                      AND COALESCE(ragas_context_precision, 0) = 0
+                      AND COALESCE(ragas_context_recall, 0) = 0
+                """))
+        print("Database schema verified.")
+    except Exception as exc:
+        logging.exception("Database schema upgrade failed (%s).", type(exc).__name__)
+        raise
 
 
 def ensure_user_approval_schema():
@@ -109,7 +130,6 @@ allow_origin_regex = r"https://([a-zA-Z0-9-]+\.)*onrender\.com"
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_origin_regex=allow_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -117,20 +137,13 @@ app.add_middleware(
     max_age=86400,
 )
 
-# Global Exception Handler to guarantee CORS headers on 500 errors
+# Never expose exception text, SQL details or provider responses to clients.
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logging.error(f"Unhandled Exception: {exc}", exc_info=True)
-    origin = request.headers.get("origin", "https://tata-ai-frontend.onrender.com")
+    logging.exception("Unhandled request exception (%s).", type(exc).__name__)
     return JSONResponse(
         status_code=500,
-        content={"detail": f"Internal Server Error: {str(exc)}"},
-        headers={
-            "Access-Control-Allow-Origin": origin if origin in allowed_origins or "onrender.com" in origin else allowed_origins[0],
-            "Access-Control-Allow-Credentials": "true",
-            "Access-Control-Allow-Headers": "*",
-            "Access-Control-Allow-Methods": "*",
-        }
+        content={"detail": "Internal Server Error"},
     )
 
 # -------------------------------------------------------------------------

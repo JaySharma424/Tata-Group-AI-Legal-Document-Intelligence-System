@@ -13,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 from backend.api.v1 import admin_routes
 from backend.api.v1 import auth
 from backend.api.v1 import chat
+from backend.api.v1 import governance
 from backend.api.v1 import documents as documents_api
 from backend.api.v1.admin_auth import (
     OWNER_ADMIN_EMAIL,
@@ -71,6 +72,7 @@ def test_owner_can_approve_allowlisted_email_as_a_normal_user(monkeypatch):
         is_active=True,
         business_unit="Legal",
         last_login=None,
+        password="hashed-test-password",
     )
 
     class Query:
@@ -194,7 +196,7 @@ def test_password_login_rejects_a_mismatched_business_unit(monkeypatch):
 
     with pytest.raises(HTTPException) as error:
         asyncio.run(auth.login(
-            SimpleNamespace(username=user.email, password="password"),
+            user_credentials=SimpleNamespace(username=user.email, password="password"),
             business_unit="Procurement",
             db=Database(),
         ))
@@ -227,7 +229,7 @@ def test_password_login_rejects_pending_registration(monkeypatch):
 
     with pytest.raises(HTTPException) as error:
         asyncio.run(auth.login(
-            SimpleNamespace(username=user.email, password="password"),
+            user_credentials=SimpleNamespace(username=user.email, password="password"),
             business_unit="Legal",
             db=Database(),
         ))
@@ -1294,3 +1296,200 @@ def test_nvidia_empty_final_content_returns_empty_for_clause_fallback(monkeypatc
     )
 
     assert result == ""
+
+
+def test_owner_account_cannot_disable_itself():
+    owner = SimpleNamespace(id=1, email=OWNER_ADMIN_EMAIL, is_active=True)
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+        def first(self):
+            return owner
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(admin_routes.set_managed_user_status(
+            1,
+            admin_routes.UserStatusRequest(is_active=False),
+            SimpleNamespace(email=OWNER_ADMIN_EMAIL, role="Admin"),
+            Database(),
+        ))
+    assert error.value.status_code == 409
+    assert owner.is_active is True
+
+
+def test_governance_review_blocks_cross_business_unit_access():
+    document = SimpleNamespace(job_id="job-1", business_unit="Procurement", review_status="PENDING_REVIEW")
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+        def first(self):
+            return document
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+    user = SimpleNamespace(email="legal.user@example.com", role="Legal Analyst", business_unit="Enterprise Legal")
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(governance.submit_review(
+            governance.GovernanceReviewRequest(job_id="job-1", action=governance.ReviewActionEnum.APPROVED),
+            user,
+            Database(),
+        ))
+    assert error.value.status_code == 403
+
+
+def test_owner_can_review_cross_business_unit_and_persist_status():
+    document = SimpleNamespace(job_id="job-2", business_unit="Procurement", review_status="PENDING_REVIEW")
+    added = []
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+        def first(self):
+            return document
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+        def add(self, value):
+            added.append(value)
+        def commit(self):
+            self.committed = True
+
+    db = Database()
+    owner = SimpleNamespace(email=OWNER_ADMIN_EMAIL, role="Admin", business_unit="Enterprise Legal")
+    result = asyncio.run(governance.submit_review(
+        governance.GovernanceReviewRequest(job_id="job-2", action=governance.ReviewActionEnum.APPROVED),
+        owner,
+        db,
+    ))
+    assert result["status"] == "success"
+    assert document.review_status == "ACCEPT"
+    assert db.committed is True
+    assert len(added) == 1
+
+
+def test_non_admin_cannot_override_final_admin_governance_decision():
+    document = SimpleNamespace(job_id="job-3", business_unit="Enterprise Legal", review_status="ADMIN_REJECT")
+    user = SimpleNamespace(email="legal.user@example.com", role="Legal Analyst", business_unit="Enterprise Legal")
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+        def first(self):
+            return document
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(governance.submit_review(
+            governance.GovernanceReviewRequest(job_id="job-3", action=governance.ReviewActionEnum.APPROVED),
+            user,
+            Database(),
+        ))
+    assert error.value.status_code == 409
+
+
+def test_edited_clause_accepts_explicit_field_and_legacy_payload_alias():
+    explicit = review.EditedClause(id=10, edited_text="Accepted replacement wording.")
+    legacy = review.EditedClause(id=11, extracted_text="Legacy client replacement wording.")
+    assert explicit.edited_text == "Accepted replacement wording."
+    assert legacy.edited_text == "Legacy client replacement wording."
+
+
+def test_owner_approval_cannot_downgrade_owner_role():
+    owner = SimpleNamespace(
+        id=1,
+        email=OWNER_ADMIN_EMAIL,
+        approval_status="PENDING",
+        role="Compliance Officer",
+        is_active=False,
+        approved_by=None,
+        approved_at=None,
+        full_name="Project Owner",
+        business_unit="Enterprise Legal",
+    )
+
+    class Query:
+        def filter(self, *_conditions):
+            return self
+        def first(self):
+            return owner
+
+    class Database:
+        def query(self, *_models):
+            return Query()
+        def commit(self):
+            self.committed = True
+        def refresh(self, _user):
+            pass
+
+    db = Database()
+    result = asyncio.run(admin_routes.approve_pending_user(
+        1,
+        admin_routes.UserApprovalRequest(role="Compliance Officer"),
+        SimpleNamespace(email=OWNER_ADMIN_EMAIL, role="Admin"),
+        db,
+    ))
+    assert result["user"]["role"] == "Admin"
+    assert owner.is_active is True
+    assert owner.approval_status == "APPROVED"
+    assert db.committed is True
+
+
+def test_review_edit_preserves_original_clause_and_stores_accepted_text():
+    document = SimpleNamespace(job_id="job-edit", business_unit="Enterprise Legal", review_status="PENDING_REVIEW")
+    clause = SimpleNamespace(
+        id=15,
+        job_id="job-edit",
+        extracted_text="Original contract wording.",
+        edited_text=None,
+        edited_at=None,
+        edited_by=None,
+    )
+    added = []
+
+    class Query:
+        def __init__(self, result):
+            self.result = result
+        def filter(self, *_conditions):
+            return self
+        def first(self):
+            return self.result
+
+    class Database:
+        def query(self, model):
+            return Query(document if model is DocumentModel else clause)
+        def add(self, value):
+            added.append(value)
+        def commit(self):
+            self.committed = True
+
+    user = SimpleNamespace(
+        id=7,
+        email="reviewer@example.com",
+        role="Legal Analyst",
+        business_unit="Enterprise Legal",
+    )
+    result = asyncio.run(review.process_review_action(
+        review.ReviewActionRequest(
+            job_id="job-edit",
+            action="EDIT",
+            edited_clauses=[{"id": 15, "edited_text": "Accepted replacement wording."}],
+        ),
+        user,
+        Database(),
+    ))
+    assert result["status"] == "success"
+    assert clause.extracted_text == "Original contract wording."
+    assert clause.edited_text == "Accepted replacement wording."
+    assert document.review_status == "PENDING_REVIEW"
