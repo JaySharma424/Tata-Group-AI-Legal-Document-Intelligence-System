@@ -421,28 +421,57 @@ npm run build
 ```text
 .
 ├── backend/
-│   ├── api/v1/                  # Authentication, documents, review, admin and governance APIs
-│   ├── data/knowledge_base/     # Policy knowledge-base source records
+│   ├── api/v1/                  # Auth, documents, chat, review, risk, telemetry and admin APIs
+│   ├── data/
+│   │   ├── evaluation/          # RAGAS evaluation dataset
+│   │   └── knowledge_base/      # Approved legal and compliance policy sources
 │   ├── document_pipeline/
-│   │   ├── clause_extraction/   # Structured LLM clause reasoning
-│   │   ├── normalization/       # Clause normalization
-│   │   ├── reporting/           # PDF and DOCX reporting
-│   │   └── workers/             # LangGraph document-processing workflow
-│   ├── scripts/                 # Operational scripts, including Qdrant sync
-│   ├── services/                # LLM configuration and RAG services
-│   ├── models.py                # SQLAlchemy data models
-│   ├── database.py              # Database engine and session setup
+│   │   ├── clause_extraction/   # Clause normalization and LLM reasoning
+│   │   ├── normalization/       # Text and clause normalization
+│   │   ├── ocr/                 # OCR and document text extraction
+│   │   ├── parsing/             # Page-aware document parsing
+│   │   ├── reporting/           # PDF and DOCX report generation
+│   │   └── workers/             # LangGraph document-processing worker
+│   ├── scripts/                 # Qdrant knowledge-index synchronisation
+│   ├── services/                # LLM provider configuration, RAG and RAGAS evaluation
+│   ├── database.py              # SQLAlchemy engine and session setup
+│   ├── main.py                  # FastAPI application and schema checks
+│   ├── models.py                # Relational data models
 │   └── requirements.txt
 ├── frontend/
-│   ├── src/component/           # Workspace, admin, chat and UI components
-│   ├── src/                     # React application
+│   ├── public/                  # Brand assets and illustrations
+│   ├── src/component/           # Auth, dashboard, workspace, history, admin and chat
+│   ├── src/config/              # Frontend API configuration
+│   ├── src/App.tsx              # Authenticated app shell and route handling
 │   └── package.json
-├── tests/                       # Backend regression tests
-├── deployment/                  # Deployment and environment documentation
-├── .github/workflows/           # CI and Cloud Run deployment workflow
+├── tests/
+│   ├── ai_output_tests/         # AI and RAG evaluation checks
+│   ├── document_processing_tests/
+│   ├── edge_cases/
+│   ├── functional_tests/
+│   └── test_admin_authorization.py, test_chat_api.py, test_rag_qdrant.py
+├── docs/                        # Architecture, API, demo, security and UI screenshots
+├── deployment/                  # Backend, CI/CD and environment setup guides
+├── scripts/                     # Pipeline evaluation utilities
+├── .github/workflows/           # GitHub Actions CI and Cloud Run deployment
 ├── Dockerfile                   # Backend production image
+├── docker-compose.yml           # Local multi-service development
+├── cloudbuild-frontend.yaml     # Frontend Cloud Build configuration
+├── seed_qdrant.py               # Knowledge-base seeding utility
 └── README.md
 ```
+
+## Additional project documentation
+
+- [Architecture notes](docs/architecture.md)
+- [API documentation](docs/api_documentation.md)
+- [Demo walkthrough script](docs/demo_script.md)
+- [Security notes](docs/security_notes.md)
+- [Backend deployment guide](deployment/backend_deployment.md)
+- [CI/CD setup](deployment/ci_cd_setup.md)
+- [Environment setup](deployment/environment_setup.md)
+- [Frontend setup notes](frontend/README.md)
+
 
 ## Known limitations and responsible use
 
