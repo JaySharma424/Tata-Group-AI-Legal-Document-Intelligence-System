@@ -208,7 +208,7 @@ export const LegalOpsDashboard: React.FC<LegalOpsDashboardProps> = ({
   }
 
   return (
-    <div className="min-h-full bg-slate-50 px-4 py-6 text-slate-900 sm:px-7 sm:py-8">
+    <div className="min-h-full bg-[#F3F6F9] px-4 py-6 text-slate-900 sm:px-7 sm:py-8">
       <div className="mx-auto max-w-7xl space-y-6">
         <section className="flex flex-col justify-between gap-5 rounded-xl border border-slate-200 bg-white px-5 py-5 shadow-sm sm:flex-row sm:items-center sm:px-7">
           <div>
@@ -354,7 +354,7 @@ export const LegalOpsDashboard: React.FC<LegalOpsDashboardProps> = ({
         </div>
 
         <div className="grid gap-6 lg:grid-cols-5">
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 lg:col-span-3">
+          <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-[0_12px_32px_-24px_rgba(15,23,42,0.45)] sm:p-6 lg:col-span-3">
             <div className="flex flex-col justify-between gap-4 border-b border-slate-100 pb-4 sm:flex-row sm:items-center">
               <div>
                 <h2 className="text-base font-semibold text-slate-950">Recent document activity</h2>
@@ -472,15 +472,17 @@ export const LegalOpsDashboard: React.FC<LegalOpsDashboardProps> = ({
                 </div>
                 <AlertTriangle className="h-5 w-5 text-slate-400" />
               </div>
-              <div className="mt-6 space-y-5">
+              <div className="mt-6 space-y-5" aria-label="Risk classification totals and percentage shares">
                 {riskLevels.map((risk) => (
                   <div key={risk.key}>
                     <div className="mb-2 flex items-center justify-between text-xs">
                       <span className={`font-semibold ${risk.text}`}>{risk.label} risk</span>
-                      <span className="font-semibold tabular-nums text-slate-700">{risk.value}</span>
+                      <span className="font-semibold tabular-nums text-slate-700">
+                        {risk.value.toLocaleString('en-IN')} <span className="font-normal text-slate-500">· {Math.round((risk.value / totalRisks) * 100)}%</span>
+                      </span>
                     </div>
                     <div
-                      className="h-2 overflow-hidden rounded-full bg-slate-100"
+                      className="h-3 overflow-hidden rounded-full bg-slate-100"
                       role="progressbar"
                       aria-label={`${risk.label} risk clause share`}
                       aria-valuemin={0}
