@@ -3,7 +3,8 @@ import axios from 'axios';
 import {
   ShieldCheck, CheckCircle2, AlertTriangle, Eye,
   RefreshCw, Award, Filter, Search, FileText, UserCheck, Clock, Layers,
-  BookOpen, Sparkles, Cpu, Key, Sliders, Save, CheckCircle, XCircle, Activity
+  BookOpen, Sparkles, Cpu, Key, Sliders, Save, CheckCircle, XCircle, Activity,
+  Download, Trash2, ClipboardList
 } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 
@@ -30,6 +31,17 @@ interface AdminDocRecord {
     timestamp: string;
     comments: string;
   }>;
+}
+
+interface AdminActivityRecord {
+  id: number;
+  job_id: string;
+  file_name: string;
+  actor: string;
+  action: string;
+  notes: string;
+  escalated: boolean;
+  timestamp: string | null;
 }
 
 interface ProviderStatus {
@@ -158,6 +170,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
   const [managedUsers, setManagedUsers] = useState<ManagedUserRecord[]>([]);
   const [managedUsersLoading, setManagedUsersLoading] = useState(false);
   const [userStatusUpdating, setUserStatusUpdating] = useState<number | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<number | null>(null);
+  const [deletingDocumentId, setDeletingDocumentId] = useState<string | null>(null);
+  const [adminActivity, setAdminActivity] = useState<AdminActivityRecord[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityActorFilter, setActivityActorFilter] = useState('');
+  const [activityActionFilter, setActivityActionFilter] = useState('ALL');
 
   // Inspection Modal
   const [inspectDoc, setInspectDoc] = useState<AdminDocRecord | null>(null);
@@ -217,6 +235,101 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
     } finally {
       setUserStatusUpdating(null);
     }
+  };
+
+  const fetchAdminActivity = useCallback(async () => {
+    setActivityLoading(true);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      const response = await axios.get(`${API_BASE_URL}/admin/activity`, {
+        params: {
+          limit: 150,
+          actor: activityActorFilter.trim() || undefined,
+          action: activityActionFilter === 'ALL' ? undefined : activityActionFilter,
+        },
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setAdminActivity(response.data.activities || []);
+    } catch (error) {
+      console.error('Failed to load admin activity:', error);
+    } finally {
+      setActivityLoading(false);
+    }
+  }, [activityActorFilter, activityActionFilter]);
+
+  const handleDeleteManagedUser = async (user: ManagedUserRecord) => {
+    const confirmation = window.prompt(
+      `Permanently delete ${user.email}? This removes their login account and sessions. Their documents and audit records will be retained. Type DELETE to confirm.`
+    );
+    if (confirmation !== 'DELETE') return;
+    setDeletingUserId(user.id);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      await axios.delete(`${API_BASE_URL}/admin/users/${user.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setManagedUsers((items) => items.filter((item) => item.id !== user.id));
+      await fetchAdminActivity();
+    } catch (error: any) {
+      alert(error.response?.data?.detail || 'Could not delete this account.');
+    } finally {
+      setDeletingUserId(null);
+    }
+  };
+
+  const handleDeleteDocument = async (doc: AdminDocRecord) => {
+    const confirmation = window.prompt(
+      `Permanently delete "${doc.file_name}" and all its analysis, clauses, pipeline and audit records? Type DELETE to confirm.`
+    );
+    if (confirmation !== 'DELETE') return;
+    setDeletingDocumentId(doc.job_id);
+    try {
+      const token = sessionStorage.getItem('access_token');
+      await axios.delete(`${API_BASE_URL}/admin/documents/${encodeURIComponent(doc.job_id)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setDocuments((items) => items.filter((item) => item.job_id !== doc.job_id));
+      if (inspectDoc?.job_id === doc.job_id) setInspectDoc(null);
+      await fetchAdminActivity();
+    } catch (error: any) {
+      alert(error.response?.data?.detail || 'Document deletion could not be completed.');
+    } finally {
+      setDeletingDocumentId(null);
+    }
+  };
+
+  const exportAdminDocumentRegister = () => {
+    const headers = [
+      'Document ID', 'File name', 'Uploader', 'Business unit', 'Document type',
+      'Review status', 'Processing status', 'OCR confidence (%)', 'Pages',
+      'High-risk clauses', 'Total clauses', 'Created at (IST)',
+    ];
+    const rows = filteredDocs.map((doc) => [
+      doc.job_id, doc.file_name, doc.uploader_email, doc.business_unit, doc.document_type,
+      doc.status, doc.processing_status, doc.ocr_confidence ?? '', doc.page_count ?? '',
+      doc.high_risk_count ?? '', doc.clauses_count ?? '',
+      doc.created_at ? new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+      }).format(new Date(doc.created_at)) : '',
+    ]);
+    const quote = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const csv = [headers, ...rows].map((row) => row.map(quote).join(',')).join('\r\n');
+    const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'tata-legal-admin-document-register.csv';
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const formatIstTimestamp = (value: string | null) => {
+    if (!value) return 'Timestamp unavailable';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return 'Timestamp unavailable';
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+    }).format(date) + ' IST';
   };
 
   const fetchPendingUsers = useCallback(async () => {
@@ -317,6 +430,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
 
   useEffect(() => {
     fetchAdminDocuments();
+    void fetchAdminActivity();
     if (isOwner) {
       void fetchPendingUsers();
       void fetchManagedUsers();
@@ -339,7 +453,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
     return () => {
       window.removeEventListener('audit_updated', handleAuditUpdate);
     };
-  }, [fetchAdminDocuments, fetchPendingUsers, fetchManagedUsers, isOwner]);
+  }, [fetchAdminDocuments, fetchAdminActivity, fetchPendingUsers, fetchManagedUsers, isOwner]);
   const handleSetGlobalDefault = async () => {
     if (!window.confirm(
       `Use the active ${selectedProvider} provider for ${selectedBusinessUnit} as the default for business units without their own override?`
@@ -758,8 +872,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
                     <span className={`rounded-md px-2 py-1 text-[10px] font-bold uppercase ${account.is_active ? 'bg-emerald-500/10 text-emerald-300' : 'bg-rose-500/10 text-rose-300'}`}>
                       {account.is_active ? 'Active' : 'Disabled'}
                     </span>
+                    {account.email.trim().toLowerCase() !== OWNER_ADMIN_EMAIL && (
+                      <button
+                        onClick={() => void handleDeleteManagedUser(account)}
+                        disabled={deletingUserId !== null}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 px-3 py-2 text-xs font-bold text-rose-300 hover:bg-rose-500/10 disabled:opacity-50"
+                        title="Permanently delete this account"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {deletingUserId === account.id ? 'Deleting…' : 'Delete'}
+                      </button>
+                    )}
                     <button
-                      onClick={() => void handleUserStatusChange(account)}
+                      onClick={() => void handleUserStatusChange(account)
                       disabled={userStatusUpdating !== null}
                       className={`rounded-lg border px-3 py-2 text-xs font-bold disabled:opacity-50 ${account.is_active ? 'border-rose-500/40 text-rose-300' : 'border-emerald-500/40 text-emerald-300'}`}
                     >
@@ -871,6 +996,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
               <h2 className="text-xs font-black uppercase tracking-widest text-[#00A3E0] flex items-center gap-2">
                 <FileText className="w-4 h-4" /> Multi-User Document Master Directory ({filteredDocs.length})
               </h2>
+              <button
+                type="button"
+                onClick={exportAdminDocumentRegister}
+                disabled={filteredDocs.length === 0}
+                className="mr-3 inline-flex items-center gap-1.5 rounded-lg border border-[#17608A] bg-[#06243A] px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-sky-200 hover:bg-[#0A3451] disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5" /> Export CSV
+              </button>
               <span className="text-[10px] font-mono text-emerald-400 flex items-center gap-1">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping"></span> Live Database Sync
               </span>
@@ -987,6 +1120,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
                                 Reject
                               </button>
 
+                              <button
+                                onClick={() => void handleDeleteDocument(doc)}
+                                disabled={deletingDocumentId !== null}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2 py-1.5 text-[10px] font-bold uppercase tracking-wide text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                                title="Permanently delete document and analysis"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                {deletingDocumentId === doc.job_id ? 'Deleting…' : 'Delete'}
+                              </button>
+
                               <button 
                                 onClick={() => handleAdminAction(doc.job_id, 'MANUAL_REVIEW')}
                                 disabled={actionSubmitting === doc.job_id}
@@ -1004,6 +1147,53 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({ section, onSectionChan
               </table>
             </div>
           </div>
+
+          <section className="overflow-hidden rounded-2xl border border-[#17415D] bg-gradient-to-br from-[#071F34] via-[#061A2B] to-[#041321] shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#17415D] px-5 py-4">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-black uppercase tracking-wider text-sky-200">
+                  <ClipboardList className="h-4 w-4" /> Governance activity timeline
+                </h2>
+                <p className="mt-1 text-[11px] text-slate-400">Review decisions, escalation events, actors and audit notes.</p>
+              </div>
+              <button onClick={() => void fetchAdminActivity()} disabled={activityLoading} className="rounded-lg border border-[#23516E] px-3 py-2 text-xs font-bold text-sky-200 hover:bg-[#0B2A41] disabled:opacity-50">
+                <RefreshCw className={`mr-1 inline h-3.5 w-3.5 ${activityLoading ? 'animate-spin' : ''}`} /> Refresh
+              </button>
+            </div>
+            <div className="grid gap-3 border-b border-[#17415D] p-4 sm:grid-cols-2">
+              <input value={activityActorFilter} onChange={(event) => setActivityActorFilter(event.target.value)} onBlur={() => void fetchAdminActivity()} placeholder="Filter by actor email" className="rounded-lg border border-[#23516E] bg-[#041321] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none" />
+              <select value={activityActionFilter} onChange={(event) => setActivityActionFilter(event.target.value)} className="rounded-lg border border-[#23516E] bg-[#041321] px-3 py-2 text-xs text-white focus:border-sky-400 focus:outline-none">
+                <option value="ALL">All actions</option>
+                <option value="ACCEPT">Accept</option>
+                <option value="REJECT">Reject</option>
+                <option value="EDIT">Edit</option>
+                <option value="ESCALATE">Escalate</option>
+              </select>
+            </div>
+            {activityLoading ? (
+              <p className="p-5 text-xs text-slate-400">Loading activity…</p>
+            ) : adminActivity.length === 0 ? (
+              <p className="p-5 text-xs text-slate-400">No matching audit activity was found.</p>
+            ) : (
+              <div className="max-h-[440px] divide-y divide-[#17415D]/70 overflow-y-auto">
+                {adminActivity.map((activity) => (
+                  <article key={activity.id} className="grid gap-2 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start hover:bg-[#0A2940]/50">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[10px] font-black uppercase tracking-wide text-sky-200">{activity.action}</span>
+                        <span className="truncate text-xs font-semibold text-slate-200">{activity.actor}</span>
+                        {activity.escalated && <span className="text-[10px] font-bold text-amber-300">Escalated</span>}
+                      </div>
+                      <p className="mt-1 truncate text-xs text-slate-300">{activity.file_name}</p>
+                      <p className="mt-1 break-words text-[11px] leading-relaxed text-slate-400">{activity.notes || 'No audit note supplied.'}</p>
+                      <p className="mt-1 font-mono text-[10px] text-slate-500">Document: {activity.job_id}</p>
+                    </div>
+                    <time className="whitespace-nowrap text-[10px] text-slate-400">{formatIstTimestamp(activity.timestamp)}</time>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
       )}
 
