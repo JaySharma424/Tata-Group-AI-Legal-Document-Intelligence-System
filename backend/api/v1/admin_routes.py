@@ -61,6 +61,10 @@ class LLMConfigRequest(BaseModel):
     api_key: Optional[str] = Field(default=None, max_length=500)
     llm_model: str = Field(min_length=1, max_length=200)
 
+class UserStatusRequest(BaseModel):
+    is_active: bool
+
+
 class UserApprovalRequest(BaseModel):
     role: Literal[
         "Admin",
@@ -325,3 +329,45 @@ async def test_llm_connection(req: LLMConfigRequest):
             detail=f"Connection failed for {req.provider} model '{model}': {safe_detail}",
         ) from exc
     return {"status": "success", "message": f"Successfully connected to {model}."}
+
+
+@router.get("/admin/users")
+async def list_managed_users(
+    current_user: UserModel = Depends(require_owner_user),
+    db: Session = Depends(get_db),
+):
+    users = db.query(UserModel).order_by(UserModel.created_at.desc()).all()
+    return {
+        "users": [{
+            "id": user.id,
+            "full_name": user.full_name,
+            "email": user.email,
+            "business_unit": user.business_unit,
+            "role": user.role,
+            "approval_status": user.approval_status,
+            "is_active": user.is_active,
+            "created_at": user.created_at,
+        } for user in users]
+    }
+
+
+@router.post("/admin/users/{user_id}/status")
+async def set_managed_user_status(
+    user_id: int,
+    request: UserStatusRequest,
+    current_user: UserModel = Depends(require_owner_user),
+    db: Session = Depends(get_db),
+):
+    user = db.query(UserModel).filter(UserModel.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if user.email.strip().casefold() == current_user.email.strip().casefold():
+        raise HTTPException(status_code=409, detail="The account owner cannot disable their own account.")
+    user.is_active = request.is_active
+    db.commit()
+    return {
+        "status": "success",
+        "user_id": user.id,
+        "is_active": user.is_active,
+        "message": "Account enabled." if user.is_active else "Account disabled; future API requests are revoked.",
+    }
