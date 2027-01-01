@@ -1,249 +1,374 @@
 # Tata Group AI Legal Document Intelligence System
 
-<div align="center">
+<p align="center">
+  <img src="frontend/public/favicon.svg" alt="Tata AI Legal Intelligence" width="72" />
+</p>
 
-<img src="frontend/public/favicon.svg" width="76" alt="Tata AI Legal Intelligence" />
+<p align="center">
+  <a href="https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System/actions/workflows/ci-cd.yml"><img src="https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System/actions/workflows/ci-cd.yml/badge.svg?branch=main" alt="CI and Cloud Run deployment" /></a>
+  <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12" />
+  <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111827" alt="React 19" />
+  <img src="https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/RAG-Hybrid%20Search-6D5CE7" alt="Hybrid RAG" />
+  <img src="https://img.shields.io/badge/Deployment-Google%20Cloud%20Run-4285F4?logo=googlecloud&logoColor=white" alt="Google Cloud Run" />
+</p>
 
-### AI-assisted contract review · Policy-grounded RAG · Human-controlled decisions
+<p align="center">
+  <a href="#project-demonstration">Demo</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#what-the-system-does">Features</a> ·
+  <a href="#local-development">Run locally</a> ·
+  <a href="#known-limitations-and-responsible-use">Limitations</a>
+</p>
 
-<a href="https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System/actions/workflows/ci-cd.yml"><img src="https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System/actions/workflows/ci-cd.yml/badge.svg?branch=main" alt="CI/CD" /></a>
-<img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" />
-<img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111827" />
-<img src="https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white" />
-<img src="https://img.shields.io/badge/RAG-Hybrid_Search-7657D5" />
-<img src="https://img.shields.io/badge/Google_Cloud-Run-4285F4?logo=googlecloud&logoColor=white" />
 
-[**Project Demo**](https://drive.google.com/file/d/1eA83tzfHt-yk__iCNbwww4Ht69fUWrT4/view?usp=sharing) ·
-[Architecture](#-system-architecture) ·
-[Features](#-platform-capabilities) ·
-[Local Setup](#-run-locally) ·
-[Documentation](#-documentation)
+An AI-assisted legal document review platform for extracting contract clauses, retrieving relevant policy guidance, identifying potential risk, and supporting accountable human review.
 
-</div>
+> **Core principle:** AI supports legal professionals; authorised reviewers retain responsibility for legal interpretation, approval, rejection, and escalation.
 
-> **Human-in-the-loop by design:** the platform supports first-pass legal review. Authorised legal professionals retain responsibility for interpretation, approval, rejection and escalation.
+## Project demonstration
 
----
+**Video presentation:** https://drive.google.com/file/d/1eA83tzfHt-yk__iCNbwww4Ht69fUWrT4/view?usp=sharing
 
-## ⚖️ Overview
+The presentation link above is intentionally retained. It is the project demonstration video.
 
-An AI-assisted legal document intelligence platform that processes contracts and business documents, extracts clauses, retrieves relevant policy knowledge, highlights potential risks and presents evidence to human reviewers.
+## What the system does
 
-The application combines a React and TypeScript workspace, FastAPI services, a LangGraph processing workflow, hybrid retrieval, configurable LLM providers and PostgreSQL-backed governance records.
+The platform accepts legal and business documents, extracts their contents, identifies clause-sized sections, retrieves relevant policy knowledge, and produces structured clause analysis for a reviewer.
 
-## ✨ Platform capabilities
+Main capabilities:
 
-<table>
-<tr>
-<td width="50%" valign="top">
+- Document upload with business-unit, document-type, counterparty, jurisdiction, confidentiality, and review-priority metadata.
+- Text extraction from digital PDFs and scanned PDF pages, plus DOCX, TXT, CSV, PNG, JPG, and JPEG uploads.
+- Page-aware and heading-aware segmentation, retaining page references and overlapping context.
+- Clause normalization and policy-context retrieval.
+- Hybrid retrieval combining dense semantic search in Qdrant with BM25 lexical search.
+- Structured LLM-based clause analysis, risk rationale, and proposed remediation wording.
+- Document-level processing events and status reporting.
+- Human review actions: accept, edit, reject, and escalate.
+- Audit history and document report/remediation exports.
+- Admin-managed LLM provider configuration with shared defaults and business-unit overrides.
+- RAGAS evaluation metrics for faithfulness, answer relevancy, context precision, and context recall.
 
-### 📄 Document intelligence
-- Upload digital/scanned PDF, DOCX, TXT, CSV, PNG and JPG/JPEG.
-- Extract text with page-aware references.
-- Segment and normalize contract clauses.
-- Track processing progress and extraction confidence.
-
-</td>
-<td width="50%" valign="top">
-
-### 🧠 AI and retrieval
-- Local MiniLM sentence embeddings.
-- Qdrant semantic vector retrieval.
-- BM25 lexical search and hybrid ranking.
-- Structured clause risk analysis.
-- Policy references and suggested remediation.
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-### 🧑‍⚖️ Review and governance
-- Accept, edit, reject or escalate clause findings.
-- Role and business-unit access checks.
-- Review history and audit records.
-- Document register and governance views.
-
-</td>
-<td width="50%" valign="top">
-
-### ⚙️ Administration and reporting
-- Shared LLM provider and business-unit overrides.
-- NVIDIA NIM, Gemini, OpenAI and Anthropic integrations.
-- Provider connectivity testing.
-- PDF reports, DOCX remediation outputs and CSV register export.
-
-</td>
-</tr>
-</table>
+The system is an assistive review workflow. It is not a substitute for legal advice or a final autonomous legal decision.
 
 <details>
-<summary><strong>Explore the application modules</strong></summary>
+<summary><strong>Quick project guide — expand to explore</strong></summary>
 
-| Workspace | Purpose |
+| Start here | What you will find |
 |---|---|
-| Overview dashboard | Document portfolio, risk distribution, review queue and activity |
-| Document workspace | Upload, processing status, clause analysis, OCR and report downloads |
-| Review history | Search and reopen previous document reviews |
-| Aadhya legal assistant | Document-aware questions with retrieved policy context and references |
-| Admin portal | Document register, user administration, provider settings and governance activity |
-| Risk review | High-risk clause inspection and document-level intelligence |
+| [Project demonstration](#project-demonstration) | Video walkthrough of the application |
+| [Architecture](#architecture) | System architecture and document-processing sequence |
+| [Hybrid RAG](#hybrid-rag-and-policy-grounding) | MiniLM embeddings, Qdrant, BM25 and policy grounding |
+| [Product interface](#product-interface-and-user-journeys) | Reviewer, administrator and assistant workflows |
+| [Local development](#local-development) | Environment setup, backend/frontend startup and tests |
+| [Known limitations](#known-limitations-and-responsible-use) | Current constraints and responsible-use guidance |
 
 </details>
 
-## 🏗️ System architecture
 
-<div align="center">
+
+## Architecture
+
+### High-level system architecture
 
 ```mermaid
 flowchart TB
-    USER[Legal / Compliance Reviewer] --> WEB[React + TypeScript UI]
-    ADMIN[Administrator] --> WEB
-    WEB --> API[FastAPI API]
-    WEB <--> STATUS[Pipeline status updates]
-    STATUS --> API
-    API --> AUTH[Authentication and access control]
-    API --> INTAKE[Document intake]
-    INTAKE --> WORKER[Background processing]
-    WORKER --> GRAPH[LangGraph workflow]
-    GRAPH --> EXTRACT[Text extraction and OCR]
-    EXTRACT --> CHUNK[Page-aware clause segmentation]
-    CHUNK --> RETRIEVE[Hybrid policy retrieval]
-    RETRIEVE <--> QDRANT[(Qdrant)]
-    RETRIEVE <--> BM25[BM25 lexical ranking]
-    RETRIEVE --> REASON[Configured LLM]
-    REASON --> SAVE[Persist analysis and events]
-    SAVE --> DB[(PostgreSQL)]
-    SAVE --> REVIEW[Human review and audit]
-    REVIEW --> REPORT[PDF / DOCX reports]
+    U[Legal / Compliance / Procurement User] --> UI[React + TypeScript Web App]
+    A[Administrator] --> UI
+
+    UI -->|HTTPS REST API| API[FastAPI API Layer]
+    UI <-->|Progress events / stream ticket| WS[Pipeline Status WebSocket]
+    WS --> API
+
+    API --> AUTH[Authentication, Roles and Business-Unit Access]
+    API --> DOC[Document Upload and Review APIs]
+    API --> ADMIN[Admin and LLM Configuration APIs]
+
+    DOC --> BG[Background Processing Task]
+    BG --> GRAPH[LangGraph Document Pipeline]
+
+    GRAPH --> OCR[Text Extraction and OCR]
+    OCR --> SEG[Page / Heading-Aware Segmentation]
+    SEG --> NORM[Clause Normalization]
+    NORM --> RET[Hybrid Policy Retrieval]
+    RET --> REASON[Structured Legal Reasoning]
+    REASON --> SAVE[Persist Clauses, Results and Events]
+
+    RET <--> EMB[Local MiniLM Embeddings]
+    RET <--> QD[(Qdrant Vector Collection)]
+    RET <--> BM25[BM25 Lexical Ranking]
+
+    REASON <--> LLM[Configured LLM Provider]
+    ADMIN --> CFG[(PostgreSQL LLM Configuration)]
+    CFG --> LLM
+
+    AUTH <--> DB[(PostgreSQL)]
+    SAVE --> DB
+    API --> DB
+
+    SAVE --> REVIEW[Human Review and Governance]
+    REVIEW --> AUDIT[(PostgreSQL Audit Records)]
+    REVIEW --> EXPORT[PDF / DOCX Reports]
 ```
 
-</div>
-
-<details>
-<summary><strong>View document-processing sequence</strong></summary>
+### Document-processing sequence
 
 ```mermaid
 sequenceDiagram
     actor Reviewer
-    participant UI as React UI
+    participant Web as React UI
     participant API as FastAPI
-    participant Flow as LangGraph worker
-    participant RAG as Hybrid retrieval
-    participant LLM as Configured model
+    participant Worker as LangGraph Worker
+    participant OCR as Extraction / OCR
+    participant RAG as Hybrid Retrieval
+    participant LLM as Configured LLM
     participant DB as PostgreSQL
+    participant Qdrant
 
-    Reviewer->>UI: Upload document and metadata
-    UI->>API: Submit document
-    API->>DB: Create document/job record
-    API-->>UI: Return job identifier
-    API->>Flow: Start processing
-    Flow->>Flow: Extract, segment and normalize clauses
-    loop Clause batches
-        Flow->>RAG: Retrieve policy context
-        RAG-->>Flow: Ranked policy matches and references
-        Flow->>LLM: Request structured clause analysis
-        LLM-->>Flow: Risk, rationale and remediation
+    Reviewer->>Web: Select file and enter review metadata
+    Web->>API: Upload document
+    API->>DB: Create document and job record
+    API-->>Web: Return job identifier
+    API->>Worker: Start background processing
+    Worker->>OCR: Extract page text and confidence
+    OCR-->>Worker: Page-aware text
+    Worker->>Worker: Segment and normalize clauses
+    loop For each clause batch
+        Worker->>RAG: Search policy context
+        RAG->>Qdrant: Dense vector search
+        RAG->>RAG: BM25 lexical search and rank fusion
+        Qdrant-->>RAG: Semantic candidates
+        RAG-->>Worker: Ranked policy context and citations
+        Worker->>LLM: Request structured clause analysis
+        LLM-->>Worker: Risk, rationale and remediation JSON
     end
-    Flow->>DB: Save analysis and pipeline events
-    UI->>API: Read processing status
-    API-->>UI: Progress and completed results
-    Reviewer->>UI: Review or escalate finding
-    UI->>API: Submit review action
-    API->>DB: Save decision and audit event
+    Worker->>DB: Persist clauses, results and pipeline events
+    Web->>API: Poll / subscribe to processing status
+    API-->>Web: Progress and completed analysis
+    Reviewer->>Web: Accept, edit, reject or escalate
+    Web->>API: Submit review action
+    API->>DB: Persist review and audit event
 ```
 
-</details>
+### Main pipeline stages
 
-## 🔎 Hybrid RAG and policy grounding
+The LangGraph worker coordinates the following operations:
 
-The retrieval pipeline combines semantic similarity with lexical matching to support both paraphrased concepts and exact legal terminology.
+1. **Text extraction:** reads digital PDF text with PyMuPDF; scanned PDF pages use Tesseract OCR. DOCX paragraphs and tables are read in document order. Text and image formats supported by the upload endpoint are processed through their corresponding extraction paths.
+2. **Segmentation:** detects numbered clauses and section headings, retains page references, and splits long sections into smaller context-aware chunks. The current default is 900 characters with 120 characters of overlap.
+3. **Policy retrieval:** creates a retrieval query from the clause heading and text, then searches the policy knowledge base.
+4. **Clause evaluation:** sends normalized clauses and retrieved policy context to the configured LLM in bounded batches. Invalid structured output can trigger clause-level retries; provider transport/authentication failures are surfaced separately.
+5. **Persistence:** saves clause results and pipeline events so the workspace can show processing progress and the completed analysis.
+
+## Hybrid RAG and policy grounding
+
+The retrieval layer is designed to use both semantic similarity and exact legal terminology. Dense retrieval alone can miss specific words, identifiers, or obligations; lexical retrieval alone can miss paraphrases. The current implementation combines both.
+
+### Retrieval components
 
 | Component | Implementation |
 |---|---|
 | Embedding model | `sentence-transformers/all-MiniLM-L6-v2` |
-| Embedding dimensions | 384 |
-| Vector store | Qdrant |
+| Embedding runtime | Local Sentence Transformers model, CPU by default |
+| Vector size | 384 dimensions |
+| Vector database | Qdrant |
 | Dense similarity | Cosine similarity |
-| Lexical retrieval | BM25 (`k1=1.5`, `b=0.75`) |
-| Chunk target / overlap | 900 / 120 characters |
-| Relevance floor | 0.48 |
+| Lexical retrieval | BM25, with (k_1=1.5) and (b=0.75) |
+| Context-aware policy chunks | 900-character target, 120-character overlap |
+| Relevance floor | 0.48 (48%) |
 | Default collection | `tata_legal_knowledge_v5_minilm_l6_v2` |
 
-Policy chunks retain metadata such as title, category, reference ID and jurisdiction. Dense and lexical retrieval operate on equivalent context-aware chunks; the combined results are ranked and deduplicated by policy reference.
+Policy chunks carry their title, category, reference ID, and jurisdiction in the embedding text. The same context-aware chunks are used by BM25 and dense retrieval, so both methods compare equivalent units of policy content.
 
-<details>
-<summary><strong>How policy grounding and missing matches work</strong></summary>
+The hybrid score combines semantic similarity, normalized BM25 strength, and query-term coverage. Reciprocal-rank information is used as a tie-breaker. Results are then deduplicated by policy reference so multiple chunks from one policy do not crowd out other references.
 
-- Matches that clear the configured relevance floor can provide policy text and reference metadata to ground clause analysis.
-- If no result clears the floor, the clause can be marked `MISSING-POLICY` for human review.
-- A retrieval score is a ranking signal, not a legal probability or a verdict on whether a clause is legally correct.
-- Retrieval quality depends on the completeness, currency, jurisdiction and approval status of the indexed knowledge base.
+### Citation and missing-policy behaviour
 
-Rebuild/synchronise the Qdrant policy index from the repository root:
+- When a policy result clears the configured relevance floor, the result includes its policy reference and matched policy text for grounding.
+- When no policy result clears the floor, the system marks the clause as `MISSING-POLICY` and treats it as an unmapped exposure for human review.
+- A low relevance score is not proof that a contract clause is legally wrong. It means the current approved knowledge base did not produce a sufficiently relevant match.
+- Retrieval quality depends on the coverage, accuracy, jurisdiction, and approval status of the policy records loaded into the knowledge base.
+
+### Rebuilding the Qdrant policy index
+
+The repository includes a canonical sync command:
 
 ```bash
 python -m backend.scripts.sync_qdrant
 ```
 
-</details>
+It reads the knowledge base, creates context-aware policy chunks, generates local MiniLM embeddings, and upserts the vectors into the configured Qdrant collection. The production workflow also defines a Cloud Run Job for this sync step after deploying the backend image.
 
-## 🤖 LLM provider configuration
+## LLM provider configuration
 
-Supported provider families:
+The backend supports these provider families:
 
 - NVIDIA NIM
 - Google Gemini
 - OpenAI
 - Anthropic Claude
 
-Administrators can configure a shared default provider and optional business-unit overrides. The active unit override takes precedence over the shared default. Provider credentials are handled by the backend and encrypted before database storage; they are not returned to the frontend after saving.
+Administrators can configure a shared default provider for all business units and create unit-specific overrides. An active business-unit override takes precedence over the shared default. API keys are encrypted before storage in PostgreSQL and are not returned to the frontend after saving.
 
-The local MiniLM embedding model runs independently of hosted embedding APIs. The configured LLM provider is used for clause reasoning and related model tasks.
+NVIDIA clause analysis uses the provider's OpenAI-compatible chat completion endpoint with Nemotron thinking disabled so the final message can contain the structured JSON expected by the clause-analysis validator.
 
-## 🧰 Technology stack
+The local MiniLM embedding model does not require a hosted embedding API key. The configured LLM provider is used for legal reasoning and related model tasks.
 
-<div align="center">
+## Product interface and user journeys
 
-<img src="https://skillicons.dev/icons?i=python,fastapi,react,ts,vite,tailwind,postgres,docker,gcp,githubactions&theme=dark" alt="Technology stack icons" />
+The frontend is organised around the work legal, procurement, compliance and administrator teams perform. It is not a single upload form: each screen supports a distinct stage of the document lifecycle.
 
-</div>
+| Screen / component | What it supports |
+|---|---|
+| Authentication (AuthGate) | Account registration, email/password sign-in, Google sign-in when configured, business-unit selection and account recovery |
+| Overview (LegalOpsDashboard) | Portfolio-level document totals, manual-review queue, OCR confidence, governance outcomes, indexed-policy status, risk distribution, recent activity and pipeline observability |
+| Review history (DocumentHistorySidebar) | Personal review activity, searchable by filename, document ID, action or reviewer; selecting a record opens its document in the workspace |
+| Document workspace (DocumentWorkspace) | Upload metadata, processing progress, clause analysis, page-level OCR, parsing output, RAGAS metrics, review decisions and report downloads |
+| Pipeline visualiser (PipelineVisualizer) | Current processing stage, progress, status message and live WebSocket / polling transport feedback |
+| Aadhya legal assistant (LegalChatWidget) | Document-aware questions, policy-grounded answers, cited references, retry handling and expandable chat |
+| Admin portal (AdminPortal) | Document register, document inspection and deletion, account directory and status controls, pending-user approval, provider configuration and governance activity |
+| Profile settings | Display-name and password updates, with session-aware sign-out |
+
+### Document workspace tabs
+
+- **Clause analysis:** extracted clause wording, clause type, risk level, rationale, policy references and proposed remediation.
+- **Page-level OCR:** page text, page numbers and extraction-confidence information.
+- **Parsing:** normalized and segmented document content used by downstream clause analysis.
+- **RAGAS metrics:** evaluation results for faithfulness, answer relevancy, context precision and context recall. Metrics remain unavailable until a real evaluation result exists; the interface should not interpret missing values as zero-quality scores.
+
+### Admin and governance capabilities
+
+The administrator interface provides controls across the operational lifecycle:
+
+- Inspect and filter the document register by business unit, review status and search terms.
+- Export the filtered document register to CSV, including document identifiers, uploader, business unit, type, status, OCR confidence, page and clause counts, and creation time.
+- Inspect analysed clauses and the associated document metadata.
+- Permanently delete an analysed document and its database analysis records, pipeline events, audit entries and generated reports. Qdrant cleanup is restricted to points carrying the exact document job ID; policy knowledge vectors are not selected by this operation.
+- The designated owner can permanently remove a user login account. The owner account itself is protected. Documents are retained and audit history is preserved with the original actor recorded in the audit note.
+- Enable or disable managed accounts and approve pending registrations, subject to backend role checks.
+- Configure the shared default LLM provider and business-unit-specific overrides, test provider connectivity and manage encrypted provider keys.
+- Review governance activity with actor, action, document, notes, escalation status and timestamp filters.
+
+**Decision authority:** ordinary reviewers can submit permitted review actions, but once a document has an ACCEPT or REJECT decision, the backend enforces administrator-only changes. The frontend is not the security boundary; the API performs the authorization check.
+
+### Interface design and accessibility
+
+The application uses a restrained enterprise visual system: deep navy navigation, warm neutral work surfaces, muted metallic accents and explicit semantic status colours. Layouts adapt across desktop and mobile widths. Interactive controls expose keyboard focus states, icon-only controls have accessible names, and loading, empty and recoverable error states are provided where the relevant screen supports them. The Aadhya assistant intentionally remains a separate dark work surface for visual focus.
+
+All displayed operational timestamps are formatted for **Asia/Kolkata (IST)** in the relevant dashboard and review-history views. Database timestamps remain stored in the backend's timestamp format and are converted for display.
+
+## Application and backend module map
+
+| Module | API / implementation | Responsibility |
+|---|---|---|
+| Authentication and profile | backend/api/v1/auth.py, AuthGate.tsx, profile settings in App.tsx | Registration, email/password and Google sign-in, tokens, account status and profile updates |
+| Authorization | backend/api/v1/admin_auth.py and route-level checks | Role-based access, owner-only actions and business-unit isolation |
+| Document intake and history | backend/api/v1/documents.py, DocumentHistorySidebar.tsx | Upload, document metadata, processing status, history, document retrieval and report endpoints |
+| Document processing | backend/document_pipeline/workers/document_worker.py | LangGraph orchestration, page extraction, segmentation, clause processing and persisted pipeline events |
+| OCR and parsing | ocr/ocr_service.py, parsing/parsing_service.py, normalization/normalization_service.py | Text and image extraction, page-aware parsing and normalized clause text |
+| Clause reasoning | clause_extraction/clause_service.py, reasoning_service.py | Provider selection, policy-grounded reasoning, risk classification and remediation suggestions |
+| Retrieval and policy knowledge | backend/services/rag_service.py, backend/api/v1/knowledge_base.py, backend/scripts/sync_qdrant.py | MiniLM embeddings, Qdrant dense search, BM25 lexical retrieval, hybrid ranking and knowledge-base indexing |
+| Human review | backend/api/v1/review.py, backend/api/v1/governance.py | Clause edits, accept/reject/escalate actions and review records |
+| Risk intelligence | backend/api/v1/risk_review.py | High-risk clause console and document-level clause intelligence |
+| Aadhya assistant | backend/api/v1/chat.py, LegalChatWidget.tsx | Document-aware RAG chat with policy references and provider-aware error handling |
+| Administration | backend/api/v1/admin_routes.py, AdminPortal.tsx | Provider/key management, user administration, account/document deletion and activity records |
+| Telemetry and evaluation | backend/api/v1/monitoring.py, backend/services/ragas_evaluator.py | Portfolio metrics, pipeline observability and RAGAS evaluation |
+| Reporting | backend/document_pipeline/reporting/ and document report endpoints | PDF compliance reports and DOCX remediation/report outputs |
+
+
+## Technology stack
+
+<p align="center">
+  <img src="https://skillicons.dev/icons?i=python,fastapi,react,ts,vite,tailwind,postgres,docker,gcp,githubactions&theme=dark" alt="Python, FastAPI, React, TypeScript, Vite, Tailwind CSS, PostgreSQL, Docker, Google Cloud and GitHub Actions" />
+</p>
+
 
 | Layer | Technologies |
 |---|---|
 | Frontend | React 19, TypeScript, Vite, Tailwind CSS, Axios |
-| Backend | Python 3.12, FastAPI, Uvicorn, Pydantic |
-| Workflow | LangGraph |
-| LLMs | NVIDIA NIM, Gemini, OpenAI, Anthropic |
+| API | Python 3.12, FastAPI, Uvicorn, Pydantic |
+| Workflow orchestration | LangGraph |
+| LLM integration | OpenAI-compatible NVIDIA endpoint, Gemini, OpenAI, Anthropic integrations |
 | Embeddings | Sentence Transformers, all-MiniLM-L6-v2 |
 | Retrieval | Qdrant, BM25, hybrid ranking |
-| Database | PostgreSQL, SQLAlchemy |
-| Document processing | PyMuPDF, Tesseract, Pillow, python-docx, pdfplumber |
-| NLP and evaluation | spaCy, RAGAS, LangSmith integration |
+| Relational persistence | PostgreSQL, SQLAlchemy |
+| PDF and document processing | PyMuPDF, Tesseract, Pillow, python-docx, pdfplumber |
+| NLP | spaCy |
+| Evaluation | RAGAS, LangSmith integration |
 | Reporting | ReportLab, python-docx |
-| Testing and delivery | Pytest, GitHub Actions |
-| Deployment | Google Cloud Run, Artifact Registry, Secret Manager, Cloud SQL connectivity |
+| Tests | Pytest |
+| Production deployment | Google Cloud Run, Artifact Registry, Secret Manager, Cloud SQL connection, Qdrant |
+| CI/CD | GitHub Actions, Google Workload Identity Federation |
 
-## 🖥️ Run locally
+## Data and security model
+
+PostgreSQL stores operational application data, including users, documents, clauses, knowledge-base records, provider configuration, processing events, and audit records. Qdrant stores policy embeddings and metadata used by retrieval.
+
+Security controls implemented in the application include:
+
+- JWT-based authenticated API access.
+- Role-based administrative endpoints.
+- Business-unit checks when accessing documents and submitting review actions.
+- Owner-only user approval operations.
+- Encrypted LLM API keys in the database.
+- Provider credentials kept on the backend rather than returned to the browser.
+- Sanitized client-facing errors so raw provider responses and secrets are not intentionally exposed.
+
+The designated project-owner/admin account is `dhananjayraj8210@gmail.com`. Owner-only approval privileges are enforced by the backend's exact-email authorization logic. Do not change this identity when modifying owner authorization.
+
+## Production deployment architecture
+
+The repository's GitHub Actions workflow is configured to validate pull requests and deploy pushes to `main` to Google Cloud.
+
+```mermaid
+flowchart LR
+    G[GitHub main branch] --> CI[GitHub Actions validation]
+    CI -->|Backend tests + frontend build pass| AUTH[Workload Identity Federation]
+    AUTH --> AR[Artifact Registry]
+    AR --> B[Backend container image]
+    AR --> F[Frontend container image]
+    B --> CRB[Cloud Run: tata-ai-backend]
+    CRB --> JOB[Cloud Run Job: tata-ai-qdrant-sync]
+    JOB --> Q[(Qdrant)]
+    CRB --> SQL[(Cloud SQL / PostgreSQL)]
+    CRB --> SM[Secret Manager]
+    F --> CRF[Cloud Run: tata-ai-frontend]
+    CRF -->|HTTPS API requests| CRB
+```
+
+The deployment workflow:
+
+1. Installs backend test dependencies and runs the backend regression suite.
+2. Installs frontend dependencies and builds the production frontend.
+3. Authenticates to Google Cloud using GitHub OIDC / Workload Identity Federation.
+4. Builds and pushes the backend image to Artifact Registry.
+5. Deploys the backend service to Cloud Run with its runtime service account and Secret Manager references.
+6. Executes the Qdrant sync Cloud Run Job against the new backend image.
+7. Builds the frontend with the deployed backend API URL and deploys it to Cloud Run.
+
+A successful GitHub validation job alone does not mean production is deployed. The deployment job must also complete successfully, and the deployed Cloud Run revisions and application health must be checked.
+
+## Local development
 
 ### Prerequisites
 
 - Python 3.12
-- Node.js 22 or compatible supported version
+- Node.js 22 or a compatible supported Node.js version
 - PostgreSQL
 - Qdrant (cloud or local)
-- API key for one supported LLM provider
+- API key for one supported reasoning provider
 
-### 1. Clone
+### 1. Clone the repository
 
 ```bash
 git clone https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System.git
 cd Tata-Group-AI-Legal-Document-Intelligence-System
 ```
 
-### 2. Configure environment
+### 2. Configure backend environment
 
-Create a local `.env` file in the repository root:
+Create a local `.env` file in the repository root. At minimum, configure:
 
 ```dotenv
 DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DATABASE_NAME
@@ -252,9 +377,13 @@ QDRANT_URL=https://YOUR-QDRANT-ENDPOINT
 QDRANT_API_KEY=your-qdrant-api-key
 ```
 
-Provider settings can be managed in the Admin portal. Configure any additional environment variables required by your chosen provider and deployment setup. Never commit real credentials or expose provider keys in frontend variables.
+Provider configuration can be managed through the Admin portal. For a Cloud Run Gemini environment fallback, configure `GEMINI_API_KEY`. If you use a separate encryption secret for stored provider keys, configure `LLM_CONFIG_ENCRYPTION_KEY`.
 
-### 3. Start the backend
+Never commit real secrets or put provider keys in frontend environment variables.
+
+### 3. Install and run the backend
+
+From the repository root:
 
 **Windows PowerShell**
 
@@ -276,11 +405,13 @@ pip install -r backend/requirements.txt
 python -m uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-API docs: [http://localhost:8000/docs](http://localhost:8000/docs)
+API documentation is available at:
 
-### 4. Start the frontend
+`http://localhost:8000/docs`
 
-Open another terminal:
+### 4. Install and run the frontend
+
+In a second terminal:
 
 ```bash
 cd frontend
@@ -288,9 +419,9 @@ npm ci
 npm run dev
 ```
 
-Vite normally serves the app at [http://localhost:5173](http://localhost:5173). Configure the supported frontend API base URL to point to your local backend.
+Vite normally serves the frontend at `http://localhost:5173`. Configure the frontend API base URL using the project's supported Vite configuration when running against a local backend.
 
-### 5. Test and build
+### 5. Run tests and build
 
 From the repository root:
 
@@ -298,7 +429,7 @@ From the repository root:
 python -m pytest tests/test_rag_qdrant.py tests/test_admin_authorization.py -q
 ```
 
-Then build the frontend:
+Build the frontend:
 
 ```bash
 cd frontend
@@ -306,98 +437,96 @@ npm ci
 npm run build
 ```
 
-## 📁 Repository map
+## Repository layout
 
 ```text
 .
 ├── backend/
-│   ├── api/v1/                 # Auth, documents, chat, review, admin and telemetry APIs
-│   ├── data/                   # Evaluation data and policy knowledge base
+│   ├── api/v1/                  # Auth, documents, chat, review, risk, telemetry and admin APIs
+│   ├── data/
+│   │   ├── evaluation/          # RAGAS evaluation dataset
+│   │   └── knowledge_base/      # Approved legal and compliance policy sources
 │   ├── document_pipeline/
-│   │   ├── clause_extraction/  # Clause reasoning and normalization
-│   │   ├── ocr/                # OCR and document text extraction
-│   │   ├── parsing/            # Page-aware parsing
-│   │   ├── reporting/          # PDF and DOCX reports
-│   │   └── workers/            # LangGraph processing worker
-│   ├── scripts/                # Qdrant knowledge-index sync
-│   ├── services/               # RAG, provider configuration and evaluation
-│   ├── database.py
-│   ├── main.py
-│   └── models.py
+│   │   ├── clause_extraction/   # Clause normalization and LLM reasoning
+│   │   ├── normalization/       # Text and clause normalization
+│   │   ├── ocr/                 # OCR and document text extraction
+│   │   ├── parsing/             # Page-aware document parsing
+│   │   ├── reporting/           # PDF and DOCX report generation
+│   │   └── workers/             # LangGraph document-processing worker
+│   ├── scripts/                 # Qdrant knowledge-index synchronisation
+│   ├── services/                # LLM provider configuration, RAG and RAGAS evaluation
+│   ├── database.py              # SQLAlchemy engine and session setup
+│   ├── main.py                  # FastAPI application and schema checks
+│   ├── models.py                # Relational data models
+│   └── requirements.txt
 ├── frontend/
-│   ├── public/                 # Static assets
-│   └── src/
-│       ├── component/          # Dashboard, workspace, admin and chat UI
-│       ├── config/
-│       └── App.tsx
-├── tests/                      # Backend, functional and edge-case tests
-├── docs/                       # Architecture, API, demo, security and UI docs
-├── deployment/                 # Deployment and environment guides
-├── .github/workflows/          # CI and Cloud Run deployment
-├── Dockerfile
-├── docker-compose.yml
+│   ├── public/                  # Brand assets and illustrations
+│   ├── src/component/           # Auth, dashboard, workspace, history, admin and chat
+│   ├── src/config/              # Frontend API configuration
+│   ├── src/App.tsx              # Authenticated app shell and route handling
+│   └── package.json
+├── tests/
+│   ├── ai_output_tests/         # AI and RAG evaluation checks
+│   ├── document_processing_tests/
+│   ├── edge_cases/
+│   ├── functional_tests/
+│   └── test_admin_authorization.py, test_chat_api.py, test_rag_qdrant.py
+├── docs/                        # Architecture, API, demo, security and UI screenshots
+├── deployment/                  # Backend, CI/CD and environment setup guides
+├── scripts/                     # Pipeline evaluation utilities
+├── .github/workflows/           # GitHub Actions CI and Cloud Run deployment
+├── Dockerfile                   # Backend production image
+├── docker-compose.yml           # Local multi-service development
+├── cloudbuild-frontend.yaml     # Frontend Cloud Build configuration
+├── seed_qdrant.py               # Knowledge-base seeding utility
 └── README.md
 ```
 
-## 📚 Documentation
+## Additional project documentation
 
 - [Architecture notes](docs/architecture.md)
 - [API documentation](docs/api_documentation.md)
-- [Demo walkthrough](docs/demo_script.md)
+- [Demo walkthrough script](docs/demo_script.md)
 - [Security notes](docs/security_notes.md)
 - [Backend deployment guide](deployment/backend_deployment.md)
 - [CI/CD setup](deployment/ci_cd_setup.md)
 - [Environment setup](deployment/environment_setup.md)
-- [Frontend setup](frontend/README.md)
+- [Frontend setup notes](frontend/README.md)
 
-## ☁️ CI/CD and deployment
 
-The GitHub Actions workflow is configured to validate pull requests and deploy pushes to `main` to Google Cloud using GitHub OIDC / Workload Identity Federation.
+## Known limitations and responsible use
 
-At a high level, the pipeline runs backend checks and the frontend build, authenticates to Google Cloud, publishes container images to Artifact Registry and deploys the configured Cloud Run services and Qdrant sync job.
+- OCR quality depends on scan resolution, contrast, orientation, and document layout. Review low-confidence pages.
+- Retrieval can only ground an answer in the policy records available in the knowledge base. Missing or outdated policy records can lead to `MISSING-POLICY` results or weak matches.
+- A retrieval score is a ranking signal, not a legal probability or a guarantee of correctness.
+- LLM output can be incomplete or invalid. Structured-output validation and retry handling reduce this risk but do not eliminate it.
+- The document worker is launched through the API background-task flow in the current application; it is not a separately provisioned durable queue such as Celery or Pub/Sub.
+- AI-generated clause analysis and remediation wording must be checked by an authorised legal reviewer before being relied upon.
 
-**Deployment status must be verified from the deployment job and Cloud Run health.** A successful validation job by itself does not establish that production is deployed.
+## Future improvement areas
 
-## 🔐 Security and responsible use
+- Add a durable task queue and worker autoscaling for long-running document jobs.
+- Expand retrieval evaluation with a labelled legal-policy benchmark and citation-accuracy tests.
+- Add policy freshness, approval-state and jurisdiction-aware filtering to the retrieval ranking.
+- Add more robust clause-boundary detection for complex tables, schedules and annexures.
+- Add end-to-end production tests for real document uploads, provider changes, review permissions and report exports.
+- Add operational dashboards for processing latency, retrieval coverage, provider errors and reviewer corrections.
 
-- Authenticated API access and role-based authorization.
-- Business-unit checks for document access and review actions.
-- Owner-only account approval operations.
-- Provider credentials encrypted before database storage.
-- Backend-only handling of provider secrets.
-- Audit records for review and governance activity.
+## Project outcome
 
-The designated project-owner/admin identity is `dhananjayraj8210@gmail.com`; owner authorization is enforced by backend checks.
+The intended outcome is a traceable workflow in which reviewers can inspect:
 
-### Known limitations
+1. The source document and page location.
+2. The extracted clause wording.
+3. The policy context retrieved for that clause.
+4. The relevance signal and any missing-policy status.
+5. The AI-generated risk rationale and proposed redline.
+6. The reviewer's final action and audit history.
 
-- OCR accuracy depends on scan quality, page orientation and layout; low-confidence pages require review.
-- Retrieval can only ground analysis in knowledge-base content that has been indexed and maintained.
-- A retrieval score does not establish legal correctness.
-- LLM output can be incomplete or invalid; schema validation and retry handling reduce but do not eliminate this risk.
-- The current document worker uses the API background-task flow rather than a separately provisioned durable queue such as Celery or Pub/Sub.
-- AI-generated risk analysis and remediation wording must be reviewed by an authorised professional before reliance.
+The platform aims to make first-pass legal review more structured and easier to audit while keeping the final decision with people.
 
-## 🛣️ Future improvements
+## Project contributors
 
-- Durable task queue and worker autoscaling for long-running document jobs.
-- Labelled legal-policy benchmark and citation-accuracy evaluation.
-- Policy freshness, approval-state and jurisdiction-aware retrieval filters.
-- More robust clause-boundary detection for tables, schedules and annexures.
-- End-to-end tests for provider changes, uploads, review permissions and report exports.
-- Operational dashboards for latency, retrieval coverage, provider failures and reviewer corrections.
-
-## 👥 Project contributors
-
-- **Dhananjay Kumar Sharma** — project owner and maintainer ([GitHub](https://github.com/JaySharma424), [Email](mailto:dhananjayraj8210@gmail.com)).
+- **Dhananjay Kumar Sharma** — project owner and maintainer ([GitHub](https://github.com/JaySharma424), [dhananjayraj8210@gmail.com](mailto:dhananjayraj8210@gmail.com)).
 - **student-tripti** — project contributor ([GitHub](https://github.com/student-tripti)).
 
----
-
-<div align="center">
-
-**Built to make legal review more structured, traceable and reviewable — with people making the decisions.**
-
-[Back to top ↑](#tata-group-ai-legal-document-intelligence-system)
-
-</div>
