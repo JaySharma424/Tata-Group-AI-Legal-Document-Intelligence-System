@@ -444,7 +444,7 @@ def _retrieve_policies_operation(state: dict) -> dict:
         if (
             str(chunk.get("header", "")).strip().casefold() == "document introduction"
             and not re.search(
-                r"\\b(shall|must|undertake|agrees? to|is obligated to|will be liable|warrants?|covenants?)\\b",
+                r"\b(shall|must|undertake|agrees? to|is obligated to|will be liable|warrants?|covenants?)\b",
                 str(chunk.get("text", "")),
                 re.IGNORECASE,
             )
