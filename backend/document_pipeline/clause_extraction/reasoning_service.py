@@ -1,7 +1,7 @@
 import json
 import re
 from typing import Any, Dict, List
-from backend.services.llm_config import create_chat_model, get_llm_config
+from backend.services.llm_config import create_chat_model, get_llm_config, invoke_nvidia_chat_completion
 
 
 CLAUSE_ANALYSIS_RESPONSE_SCHEMA: Dict[str, Any] = {
@@ -257,16 +257,13 @@ Use null for proposed_redline only when the risk level is LOW. Return no comment
                 # Use the OpenAI-compatible chat-completions path with the strict
                 # JSON contract already included in the prompt, then validate the
                 # response locally before any clause is persisted.
-                model = create_chat_model(
-                    provider,
+                response_text = invoke_nvidia_chat_completion(
                     selected_llm,
                     api_key,
-                    max_completion_tokens=6144,
+                    prompt,
+                    max_tokens=6144,
                 )
-                response = model.invoke(prompt)
-                parsed = robust_json_harvester(
-                    getattr(response, "content", response)
-                )
+                parsed = robust_json_harvester(response_text)
             else:
                 response = create_chat_model(provider, selected_llm, api_key).invoke(prompt)
                 parsed = robust_json_harvester(
@@ -290,7 +287,8 @@ Use null for proposed_redline only when the risk level is LOW. Return no comment
             raise LLMStructuredOutputError(
                 f"The configured {provider} model returned {len(valid)} valid clause analyses "
                 f"for {len(normalized_clauses)} input clauses. The request reached the provider, "
-                "but its response did not match the required JSON schema."
+                "but its response did not match the required JSON schema. "
+                f"Parsed top-level objects: {len(parsed)}."
             )
 
         results = []
