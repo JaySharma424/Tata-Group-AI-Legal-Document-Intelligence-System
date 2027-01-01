@@ -427,7 +427,7 @@ The intended outcome is a traceable workflow in which reviewers can inspect:
 
 The platform aims to make first-pass legal review more structured and easier to audit while keeping the final decision with people.
 
-## Project maintainers
+## Project contributors
 
 - **Dhananjay Kumar Sharma** — project owner and maintainer ([GitHub](https://github.com/JaySharma424), [dhananjayraj8210@gmail.com](mailto:dhananjayraj8210@gmail.com)).
 - **student-tripti** — project contributor ([GitHub](https://github.com/student-tripti)).
