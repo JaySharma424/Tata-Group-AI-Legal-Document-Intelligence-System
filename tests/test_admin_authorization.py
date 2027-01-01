@@ -1265,8 +1265,8 @@ def test_nvidia_direct_completion_disables_nemotron_thinking(monkeypatch):
     assert captured["client"]["base_url"] == "https://integrate.api.nvidia.com/v1"
     assert captured["client"]["api_key"] == "test-nvidia-key"
     assert captured["max_tokens"] == 6144
-    assert captured["timeout"] == 75.0
-    assert captured["max_retries"] == 0
+    assert captured["client"]["timeout"] == 75.0
+    assert captured["client"]["max_retries"] == 0
     assert captured["stream"] is False
     assert captured["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
 
