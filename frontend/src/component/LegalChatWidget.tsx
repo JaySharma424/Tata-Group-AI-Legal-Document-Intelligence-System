@@ -1,170 +1,279 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { Send, X, Maximize2, Minimize2, Loader2, Award } from 'lucide-react';
+import {
+  AlertCircle,
+  Award,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  Send,
+  X,
+} from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
+
+interface ChatReference {
+  ref: string;
+  text: string;
+}
 
 interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
+  references?: ChatReference[];
+}
+
+const initialMessage: ChatMessage = {
+  role: 'assistant',
+  text: 'Welcome. I am Aadhya, your legal and governance assistant. Ask about the selected document, contract risks, or approved policy guidance.',
+};
+
+function getChatError(error: unknown): string {
+  if (axios.isAxiosError(error)) {
+    const status = error.response?.status;
+    const detail = error.response?.data?.detail;
+    if (typeof detail === 'string' && detail.trim()) return detail;
+    if (status === 401) return 'Your session has expired. Sign in again, then retry your question.';
+    if (status === 403) return 'You do not have access to the selected document.';
+    if (status === 404) return 'The selected document was not found. Select it again and retry.';
+    if (status === 422) return 'The question could not be processed. Enter a shorter question and try again.';
+    if (status === 502) return 'The AI provider could not answer. Check the active provider and model in Admin settings.';
+    if (status === 503) return 'The AI provider or policy search is temporarily unavailable. Try again shortly.';
+    if (error.code === 'ECONNABORTED') return 'The request timed out. Try a shorter question or retry in a moment.';
+    if (!error.response) return 'The chat service could not be reached. Check your connection and retry.';
+  }
+  if (error instanceof Error && error.message) return error.message;
+  return 'The chat request failed. Try again.';
 }
 
 export function LegalChatWidget({ currentDocumentId }: { currentDocumentId?: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [input, setInput] = useState('');
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    { role: 'assistant', text: '👋 Welcome! I am **Aadhya**, your Tata Legal & Governance AI Assistant. How may I assist your contract review today?' }
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>([initialMessage]);
   const [isLoading, setIsLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [lastFailedQuery, setLastFailedQuery] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  // Auto-scroll to the bottom when new messages arrive
   useEffect(() => {
-    if (messagesEndRef.current) {
-      setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-      }, 100);
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, isOpen, isExpanded, isLoading, errorMessage]);
+
+  const sendMessage = async (retryQuery?: string) => {
+    const userText = (retryQuery ?? input).trim();
+    if (!userText || isLoading) return;
+
+    if (!retryQuery) {
+      setMessages((previous) => [...previous, { role: 'user', text: userText }]);
+      setInput('');
     }
-  }, [messages, isOpen, isExpanded]);
-
-  const handleSend = async () => {
-    if (!input.trim()) return;
-
-    const userText = input.trim();
-    const newMessages: ChatMessage[] = [...messages, { role: 'user', text: userText }];
-    setMessages(newMessages);
-    setInput('');
+    setErrorMessage('');
+    setLastFailedQuery('');
     setIsLoading(true);
 
     try {
-      const backendHistory = newMessages.slice(0, -1).map(msg => ({
-        role: msg.role,
-        text: msg.text
-      }));
-
       const token = sessionStorage.getItem('access_token');
       if (!token) {
         throw new Error('Your session has expired. Sign in again to use the legal assistant.');
       }
-      const response = await axios.post(`${API_BASE_URL}/chat/query`, {
-        query: userText,
-        document_id: currentDocumentId || null,
-        chat_history: backendHistory
-      }, {
-        headers: { Authorization: `Bearer ${token}` },
-        timeout: 60000,
-      });
 
-      setMessages(prev => [...prev, { role: 'assistant', text: response.data.answer }]);
+      const history = messages.slice(-8).map(({ role, text }) => ({ role, text }));
+      const response = await axios.post<{
+        answer?: string;
+        references?: ChatReference[];
+      }>(
+        `${API_BASE_URL}/chat/query`,
+        {
+          query: userText,
+          document_id: currentDocumentId || null,
+          chat_history: history,
+        },
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: 100000,
+        },
+      );
+
+      const answer = response.data?.answer;
+      if (typeof answer !== 'string' || !answer.trim()) {
+        throw new Error('The chat service returned an empty answer. Retry or ask a shorter question.');
+      }
+
+      setMessages((previous) => [
+        ...previous,
+        {
+          role: 'assistant',
+          text: answer.trim(),
+          references: Array.isArray(response.data.references)
+            ? response.data.references.filter(
+                (reference) => typeof reference?.ref === 'string' && typeof reference?.text === 'string',
+              ).slice(0, 5)
+            : [],
+        },
+      ]);
     } catch (error) {
-      console.error('Chat error:', error);
-      setMessages(prev => [...prev, { role: 'assistant', text: '⚠️ System Error: Unable to reach the Aadhya AI gateway. Please ensure the backend is running.' }]);
+      setErrorMessage(getChatError(error));
+      setLastFailedQuery(userText);
     } finally {
       setIsLoading(false);
+      inputRef.current?.focus();
     }
   };
 
-  const handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      void sendMessage();
     }
   };
 
   if (!isOpen) {
     return (
-      <button 
+      <button
+        type="button"
         onClick={() => setIsOpen(true)}
-        className="fixed bottom-6 right-6 h-14 w-14 bg-[#002B49] hover:bg-[#003B73] rounded-full flex items-center justify-center shadow-2xl transition-all z-50 group border border-[#00A3E0]/40"
-        title="Open Aadhya AI Legal Assistant"
+        aria-label="Open Aadhya legal assistant"
+        title="Open Aadhya legal assistant"
+        className="fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full border border-[#00A3E0]/50 bg-[#002B49] text-[#54C8F5] shadow-xl transition-colors hover:bg-[#003B73] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#54C8F5]"
       >
-        <Award className="w-6 h-6 text-[#00A3E0] group-hover:scale-110 transition-transform" />
-        <span className="absolute -top-1 -right-1 flex h-4 w-4">
-          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#00A3E0] opacity-75"></span>
-          <span className="relative inline-flex rounded-full h-4 w-4 bg-[#00A3E0] border-2 border-[#001021]"></span>
-        </span>
+        <Award className="h-6 w-6" aria-hidden="true" />
       </button>
     );
   }
 
   return (
-    <div className={`fixed bottom-6 right-6 bg-[#00182C] border border-[#002B49] rounded-2xl shadow-2xl flex flex-col z-50 transition-all duration-300 font-sans ${isExpanded ? 'w-[620px] h-[82vh]' : 'w-[400px] h-[520px]'}`}>
-      
-      {/* Tata Corporate Header */}
-      <div className="flex items-center justify-between px-4 py-3.5 border-b border-[#002B49] bg-[#001021] rounded-t-2xl">
-        <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-xl bg-[#002B49] flex items-center justify-center border border-[#004B87] shadow-inner">
-            <Award className="w-5 h-5 text-[#00A3E0]" />
+    <section
+      aria-label="Aadhya legal assistant"
+      className={`fixed inset-x-3 bottom-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden rounded-2xl border border-[#17445C] bg-[#061A2B] font-sans shadow-2xl sm:inset-x-auto sm:bottom-6 sm:right-6 ${isExpanded ? 'sm:w-[min(620px,calc(100vw-3rem))] sm:h-[min(760px,82dvh)]' : 'sm:w-[min(420px,calc(100vw-3rem))] sm:h-[min(600px,76dvh)]'}`}
+      style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+    >
+      <header className="flex shrink-0 items-center justify-between border-b border-[#17445C] bg-[#041322] px-4 py-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#176187] bg-[#0B3550]">
+            <Award className="h-5 w-5 text-[#54C8F5]" aria-hidden="true" />
           </div>
-          <div>
-            <h3 className="text-sm font-black tracking-tight text-white flex items-center gap-2">
-              Aadhya <span className="px-1.5 py-0.5 rounded text-[9px] bg-[#00A3E0]/10 text-[#00A3E0] border border-[#00A3E0]/30 font-bold uppercase tracking-widest">TATA AI</span>
-            </h3>
-            <p className="text-[10px] text-emerald-400 flex items-center gap-1 font-semibold mt-0.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400"></span> Grounded Policy Assistant
-            </p>
+          <div className="min-w-0">
+            <h2 className="flex flex-wrap items-center gap-2 text-sm font-bold text-white">
+              Aadhya
+              <span className="rounded border border-[#1B607C] bg-[#0A2C40] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[#77D5F5]">
+                Legal AI
+              </span>
+            </h2>
+            <p className="text-[11px] text-slate-400">Policy-grounded assistant</p>
           </div>
         </div>
-        <div className="flex items-center gap-1">
-          <button onClick={() => setIsExpanded(!isExpanded)} className="p-1.5 text-slate-400 hover:text-white hover:bg-[#002B49] rounded-lg transition-colors cursor-pointer">
-            {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setIsExpanded((value) => !value)}
+            aria-label={isExpanded ? 'Restore chat size' : 'Expand chat'}
+            className="rounded-lg p-2 text-slate-400 hover:bg-[#12344B] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#54C8F5]"
+          >
+            {isExpanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
           </button>
-          <button onClick={() => setIsOpen(false)} className="p-1.5 text-slate-400 hover:text-white hover:bg-[#002B49] rounded-lg transition-colors cursor-pointer">
-            <X className="w-4 h-4" />
+          <button
+            type="button"
+            onClick={() => setIsOpen(false)}
+            aria-label="Close chat"
+            className="rounded-lg p-2 text-slate-400 hover:bg-[#12344B] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#54C8F5]"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Chat Messages */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar bg-[#001021]/80">
-        {messages.map((msg, idx) => (
-          <div key={idx} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-            <div className={`max-w-[85%] text-xs leading-relaxed p-3.5 rounded-2xl shadow-md ${
-              msg.role === 'user' 
-                ? 'bg-[#002B49] text-white rounded-br-none border border-[#004B87]' 
-                : 'bg-[#00182C] text-slate-200 rounded-bl-none border border-[#002B49]'
-            }`}>
-              <div className="whitespace-pre-wrap break-words">
-                {msg.text.split(/\*\*(.*?)\*\*/g).map((part, partIndex) =>
-                  partIndex % 2 === 1
-                    ? <strong key={partIndex}>{part}</strong>
-                    : part
+      <div
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-[#071827] p-4"
+        aria-live="polite"
+        aria-relevant="additions text"
+      >
+        {messages.map((message, index) => (
+          <article key={`${message.role}-${index}`} className={`flex ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+            <div
+              className={`max-w-[88%] rounded-2xl p-3.5 text-sm leading-relaxed shadow-sm ${message.role === 'user' ? 'rounded-br-sm border border-[#155B7B] bg-[#0C3A55] text-white' : 'rounded-bl-sm border border-[#183B50] bg-[#0B2639] text-slate-100'}`}
+            >
+              <p className="whitespace-pre-wrap break-words">
+                {message.text.split(/\*\*(.*?)\*\*/g).map((part, partIndex) =>
+                  partIndex % 2 === 1 ? <strong key={partIndex}>{part}</strong> : part,
                 )}
-              </div>
+              </p>
+              {message.references && message.references.length > 0 && (
+                <div className="mt-3 border-t border-white/10 pt-2">
+                  <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[#77D5F5]">Policy references</p>
+                  <ul className="space-y-1">
+                    {message.references.map((reference, referenceIndex) => (
+                      <li key={`${reference.ref}-${referenceIndex}`} className="text-[11px] text-slate-300">
+                        <span className="font-semibold text-[#9ADCF4]">{reference.ref}</span>
+                        <span className="ml-1 line-clamp-2">{reference.text}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
-          </div>
+          </article>
         ))}
+
         {isLoading && (
-          <div className="flex justify-start">
-            <div className="bg-[#00182C] text-slate-400 text-xs p-3 rounded-2xl rounded-bl-none border border-[#002B49] flex items-center gap-2">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#00A3E0]" /> Aadhya is searching policy database...
+          <div className="flex items-center gap-2 text-xs text-slate-400" role="status">
+            <Loader2 className="h-4 w-4 animate-spin text-[#54C8F5]" aria-hidden="true" />
+            Searching policy context and preparing an answer…
+          </div>
+        )}
+
+        {errorMessage && (
+          <div className="rounded-xl border border-rose-400/30 bg-rose-950/30 p-3 text-sm text-rose-100" role="alert">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" aria-hidden="true" />
+              <p className="min-w-0 flex-1">{errorMessage}</p>
             </div>
+            <button
+              type="button"
+              onClick={() => void sendMessage(lastFailedQuery)}
+              disabled={isLoading || !lastFailedQuery}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-rose-300/30 px-2.5 py-1.5 text-xs font-semibold text-rose-100 hover:bg-rose-900/40 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Try again
+            </button>
           </div>
         )}
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Input Section */}
-      <div className="p-3 border-t border-[#002B49] bg-[#001021] rounded-b-2xl">
-        <div className="relative flex items-center">
+      <form
+        className="shrink-0 border-t border-[#17445C] bg-[#041322] p-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void sendMessage();
+        }}
+      >
+        <div className="flex items-end gap-2">
+          <label className="sr-only" htmlFor="aadhya-chat-input">Ask Aadhya a question</label>
           <textarea
+            id="aadhya-chat-input"
+            ref={inputRef}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyPress}
-            placeholder="Ask Aadhya about contract clauses, risks, or Tata policies..."
-            className="w-full bg-[#00182C] border border-[#002B49] text-xs text-white rounded-xl pl-3.5 pr-11 py-3 focus:outline-none focus:border-[#00A3E0] resize-none h-[46px] overflow-hidden placeholder:text-slate-500"
-            rows={1}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder="Ask about a clause, risk, or policy…"
+            className="max-h-28 min-h-11 min-w-0 flex-1 resize-y rounded-xl border border-[#1B455D] bg-[#0B2639] px-3.5 py-3 text-sm text-white outline-none placeholder:text-slate-500 focus:border-[#54C8F5] focus-visible:ring-2 focus-visible:ring-[#54C8F5]/30"
+            rows={2}
+            disabled={isLoading}
           />
-          <button 
-            onClick={handleSend}
+          <button
+            type="submit"
             disabled={!input.trim() || isLoading}
-            className="absolute right-2 p-1.5 bg-[#002B49] hover:bg-[#003B73] border border-[#004B87] text-[#00A3E0] rounded-lg disabled:opacity-50 transition-all cursor-pointer"
+            aria-label="Send question"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#176187] bg-[#0B3A56] text-[#8BDDF8] transition-colors hover:bg-[#105172] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#54C8F5] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <Send className="w-4 h-4" />
+            {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
           </button>
         </div>
-      </div>
-
-    </div>
+        <p className="mt-2 text-[10px] text-slate-500">Enter to send · Shift + Enter for a new line</p>
+      </form>
+    </section>
   );
 }
