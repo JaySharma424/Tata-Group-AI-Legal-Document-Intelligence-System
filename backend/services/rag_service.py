@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 EMBEDDING_VECTOR_DIMENSION = 384
 DEFAULT_QDRANT_COLLECTION = "tata_legal_knowledge_v5_minilm_l6_v2"
-MIN_POLICY_RELEVANCE_SCORE = 0.62
+MIN_POLICY_RELEVANCE_SCORE = 0.48
 
 
 @lru_cache(maxsize=2)
@@ -184,6 +184,7 @@ class RAGKnowledgeService:
         top_k: int = 3,
         filters: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
+        """Retrieve policy *chunks* with BM25 + dense search, then deduplicate by citation."""
         if not query.strip() or top_k < 1:
             return []
 
@@ -195,43 +196,62 @@ class RAGKnowledgeService:
         if category_filter:
             policies = [
                 policy for policy in policies
-                if policy["category"].casefold() == str(category_filter).casefold()
+                if str(policy.get("category", "")).casefold() == str(category_filter).casefold()
             ]
-        policies_by_ref = {policy["reference_id"]: policy for policy in policies}
+        if not policies:
+            return []
 
-        query_tokens = re.findall(r"[\w.-]+", query.lower())
-        query_tokens = [token for token in query_tokens if len(token) > 1]
-        token_sets = {
-            policy["reference_id"]: re.findall(
-                r"[\w.-]+",
-                " ".join((
-                    policy.get("title", ""),
-                    policy.get("category", ""),
-                    policy.get("search_text", ""),
-                    policy.get("guidance", ""),
-                )).lower(),
-            )
-            for policy in policies
+        # Use the exact same context-aware chunks that are embedded into Qdrant.
+        # This keeps lexical and vector retrieval at the same granularity.
+        chunks = self._build_policy_embedding_chunks(policies)
+        if not chunks:
+            return []
+        chunk_by_key = {
+            f"{chunk['reference_id']}::{chunk['chunk_index']}": chunk
+            for chunk in chunks
+        }
+
+        stop_words = {
+            "a", "an", "and", "are", "as", "at", "be", "been", "being", "by",
+            "for", "from", "in", "into", "is", "it", "of", "on", "or", "that",
+            "the", "their", "this", "to", "under", "with", "within", "will",
+            "shall", "must", "may", "any", "all", "such", "not", "no", "where",
+            "which", "including", "including", "each", "other", "than", "after",
+            "before", "upon", "between", "through", "during", "unless",
+        }
+        tokenize = lambda value: [
+            token for token in re.findall(r"[a-z0-9][a-z0-9.-]+", str(value).lower())
+            if len(token) > 2 and token not in stop_words
+        ]
+        query_tokens = tokenize(query)
+        if not query_tokens:
+            query_tokens = re.findall(r"[a-z0-9][a-z0-9.-]+", query.lower())
+        if not query_tokens:
+            return []
+        query_token_set = set(query_tokens)
+
+        chunk_tokens = {
+            key: tokenize(chunk.get("embedding_text", ""))
+            for key, chunk in chunk_by_key.items()
         }
         document_frequency: Dict[str, int] = {}
-        for tokens in token_sets.values():
+        for tokens in chunk_tokens.values():
             for token in set(tokens):
                 document_frequency[token] = document_frequency.get(token, 0) + 1
 
+        document_count = len(chunk_tokens)
         average_length = (
-            sum(len(tokens) for tokens in token_sets.values()) / len(token_sets)
-            if token_sets else 1.0
+            sum(len(tokens) for tokens in chunk_tokens.values()) / document_count
+            if document_count else 1.0
         )
-        bm25_k1 = 1.5
-        bm25_b = 0.75
+        bm25_k1, bm25_b = 1.5, 0.75
         lexical_scores: Dict[str, float] = {}
-        document_count = len(token_sets)
-        for reference_id, tokens in token_sets.items():
+        for key, tokens in chunk_tokens.items():
             frequencies: Dict[str, int] = {}
             for token in tokens:
                 frequencies[token] = frequencies.get(token, 0) + 1
             score = 0.0
-            for token in query_tokens:
+            for token in query_token_set:
                 term_frequency = frequencies.get(token, 0)
                 if not term_frequency:
                     continue
@@ -240,23 +260,21 @@ class RAGKnowledgeService:
                     / (document_frequency[token] + 0.5)
                 )
                 length_normalization = term_frequency + bm25_k1 * (
-                    1 - bm25_b + bm25_b * len(tokens) / max(average_length, 1)
+                    1 - bm25_b + bm25_b * len(tokens) / max(average_length, 1.0)
                 )
                 score += inverse_frequency * (
                     term_frequency * (bm25_k1 + 1) / length_normalization
                 )
             if score > 0:
-                lexical_scores[reference_id] = score
+                lexical_scores[key] = score
 
         lexical_order = sorted(lexical_scores, key=lexical_scores.get, reverse=True)
-        lexical_ranks = {
-            reference_id: rank for rank, reference_id in enumerate(lexical_order, start=1)
-        }
+        lexical_ranks = {key: rank for rank, key in enumerate(lexical_order, start=1)}
         semantic_items: Dict[str, Dict[str, Any]] = {}
         query_vector = self._get_embedding(query[:1500])
         has_vector = bool(query_vector) and any(value != 0.0 for value in query_vector)
 
-        if has_vector and self.qdrant_configured and self.qdrant:
+        if has_vector and getattr(self, "qdrant_configured", False) and getattr(self, "qdrant", None):
             try:
                 query_filter = None
                 if category_filter:
@@ -270,111 +288,97 @@ class RAGKnowledgeService:
                     collection_name=self.collection_name,
                     query_vector=query_vector,
                     query_filter=query_filter,
-                    limit=max(top_k * 4, 12),
+                    limit=max(top_k * 12, 48),
                 )
                 for result in results or []:
                     payload = result.payload or {}
                     reference_id = str(payload.get("ref", ""))
-                    policy = policies_by_ref.get(reference_id)
-                    if policy:
-                        candidate = self._record_to_candidate(policy)
-                    else:
-                        candidate = {
-                            "uuid": str(payload.get("knowledge_id") or result.id),
-                            "ref": reference_id or str(result.id),
-                            "title": payload.get("title", ""),
-                            "clause_type": payload.get("clause_type", "General Provision"),
-                            "policy_text": payload.get("policy_text", ""),
-                            "guidelines": payload.get("guidelines", ""),
-                            "source": payload.get("source", "Knowledge Base"),
-                            "text": payload.get("text", ""),
-                            "risk_level": payload.get("risk_level", "MEDIUM"),
+                    chunk_index = int(payload.get("chunk_index", 0) or 0)
+                    key = f"{reference_id}::{chunk_index}"
+                    chunk = chunk_by_key.get(key)
+                    if not chunk:
+                        continue
+                    semantic_score = max(0.0, min(1.0, float(result.score)))
+                    existing = semantic_items.get(key)
+                    if existing is None or semantic_score > existing["semantic_score"]:
+                        semantic_items[key] = {
+                            "chunk": chunk,
+                            "semantic_score": semantic_score,
                         }
-                    candidate_score = float(result.score)
-                    existing_candidate = semantic_items.get(candidate["ref"])
-                    if not existing_candidate or candidate_score > existing_candidate["semantic_score"]:
-                        candidate["semantic_score"] = candidate_score
-                        semantic_items[candidate["ref"]] = candidate
             except Exception as exc:
-                logger.warning("Qdrant semantic search failed (%s)", type(exc).__name__)
+                logger.warning("Qdrant semantic search failed (%s); retaining BM25 candidates.", type(exc).__name__)
 
         semantic_order = sorted(
             semantic_items,
-            key=lambda reference_id: semantic_items[reference_id]["semantic_score"],
+            key=lambda key: semantic_items[key]["semantic_score"],
             reverse=True,
         )
-        semantic_ranks = {
-            reference_id: rank for rank, reference_id in enumerate(semantic_order, start=1)
-        }
-        candidate_refs = set(semantic_ranks) | set(lexical_ranks)
-        if not candidate_refs:
+        semantic_ranks = {key: rank for rank, key in enumerate(semantic_order, start=1)}
+        candidate_keys = set(semantic_ranks) | set(lexical_ranks)
+        if not candidate_keys:
             return []
 
-        max_lexical_score = max(lexical_scores.values(), default=0.0)
-        query_phrase = " ".join(query_tokens)
-        reranked = []
-        for reference_id in candidate_refs:
-            policy = policies_by_ref.get(reference_id)
-            candidate = semantic_items.get(reference_id)
-            if candidate is None and policy:
-                candidate = self._record_to_candidate(policy)
-            if not candidate:
+        max_bm25 = max(lexical_scores.values(), default=0.0)
+        scored_by_reference: Dict[str, Dict[str, Any]] = {}
+        for key in candidate_keys:
+            chunk = chunk_by_key.get(key)
+            if not chunk:
                 continue
-            reciprocal_rank_score = sum(
-                1 / (60 + rank)
-                for rank in (semantic_ranks.get(reference_id), lexical_ranks.get(reference_id))
+            semantic_score = (
+                semantic_items[key]["semantic_score"] if key in semantic_items else 0.0
+            )
+            bm25_score = lexical_scores.get(key, 0.0)
+            bm25_normalized = bm25_score / max_bm25 if max_bm25 else 0.0
+            tokens = set(chunk_tokens.get(key, []))
+            keyword_score = (
+                len(query_token_set.intersection(tokens)) / len(query_token_set)
+                if query_token_set else 0.0
+            )
+            has_semantic = key in semantic_ranks
+            # Relative BM25 strength is combined with actual query-term coverage;
+            # RRF is retained as a tie-breaker, never used as relevance itself.
+            relevance_score = (
+                0.50 * semantic_score + 0.30 * bm25_normalized + 0.20 * keyword_score
+                if has_semantic
+                else 0.65 * bm25_normalized + 0.35 * keyword_score
+            )
+            rrf = sum(
+                1.0 / (60 + rank)
+                for rank in (semantic_ranks.get(key), lexical_ranks.get(key))
                 if rank is not None
             )
-            normalized_fusion = min(1.0, reciprocal_rank_score / (2 / 61))
-            # Relevance must be grounded in actual similarity/term coverage,
-            # not Reciprocal Rank Fusion: RRF assigns every ranked hit a large
-            # baseline score even when its content is unrelated.
-            candidate_tokens = set(token_sets.get(reference_id, re.findall(
-                r"[\\w.-]+", str(candidate.get("text", "")).lower()
-            )))
-            unique_query_tokens = set(query_tokens)
-            keyword_score = (
-                len(unique_query_tokens.intersection(candidate_tokens)) / len(unique_query_tokens)
-                if unique_query_tokens else 0.0
-            )
-            phrase_match = bool(
-                query_phrase
-                and len(query_phrase) > 5
-                and query_phrase in str(candidate.get("text", "")).lower()
-            )
-            semantic_score = max(
-                0.0, min(1.0, float(candidate.get("semantic_score", 0.0)))
-            ) if reference_id in semantic_ranks else 0.0
-            if reference_id in semantic_ranks:
-                relevance_score = semantic_score * 0.80 + keyword_score * 0.20
-            else:
-                # Lexical-only fallback requires actual query-term coverage.
-                relevance_score = keyword_score * 0.75 + (0.25 if phrase_match else 0.0)
-            rerank_score = (
-                normalized_fusion * 0.75
-                + keyword_score * 0.20
-                + (0.05 if phrase_match else 0.0)
-            )
+            candidate = self._record_to_candidate(chunk)
             candidate.update({
+                "policy_text": chunk.get("embedding_text") or candidate["policy_text"],
+                "text": chunk.get("embedding_text") or candidate["text"],
+                "matched_chunk_text": chunk.get("embedding_text", ""),
+                "chunk_index": chunk.get("chunk_index", 0),
+                "chunk_count": chunk.get("chunk_count", 1),
                 "score": round(relevance_score, 4),
                 "relevance_score": round(relevance_score, 4),
-                "semantic_score": round(semantic_score, 4) if reference_id in semantic_ranks else None,
-                "rerank_score": round(rerank_score, 4),
+                "semantic_score": round(semantic_score, 4) if has_semantic else None,
+                "bm25_score": round(bm25_score, 4),
+                "bm25_normalized": round(bm25_normalized, 4),
                 "keyword_score": round(keyword_score, 4),
-                "bm25_score": round(lexical_scores.get(reference_id, 0.0), 4),
+                "rerank_score": round(rrf, 6),
                 "search_method": (
-                    "hybrid" if reference_id in semantic_ranks and reference_id in lexical_ranks
-                    else "semantic" if reference_id in semantic_ranks
-                    else "bm25"
+                    "hybrid" if has_semantic and key in lexical_ranks
+                    else "semantic" if has_semantic else "bm25"
                 ),
             })
-            reranked.append(candidate)
+            reference_id = chunk["reference_id"]
+            previous = scored_by_reference.get(reference_id)
+            if previous is None or (
+                candidate["score"], candidate["rerank_score"]
+            ) > (previous["score"], previous["rerank_score"]):
+                scored_by_reference[reference_id] = candidate
 
-        reranked.sort(
-            key=lambda item: (item.get("score", 0.0), item.get("rerank_score", 0.0)),
+        ranked = sorted(
+            scored_by_reference.values(),
+            key=lambda item: (item["score"], item["rerank_score"]),
             reverse=True,
         )
-        return reranked[:top_k]
+        return ranked[:top_k]
 
     def semantic_search(
         self,
