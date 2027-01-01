@@ -1263,5 +1263,32 @@ def test_nvidia_direct_completion_disables_nemotron_thinking(monkeypatch):
     assert captured["client"]["base_url"] == "https://integrate.api.nvidia.com/v1"
     assert captured["client"]["api_key"] == "test-nvidia-key"
     assert captured["max_tokens"] == 6144
+    assert captured["timeout"] == 75.0
+    assert captured["max_retries"] == 0
     assert captured["stream"] is False
     assert captured["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
+
+
+def test_nvidia_empty_final_content_returns_empty_for_clause_fallback(monkeypatch):
+    class FakeCompletions:
+        def create(self, **_kwargs):
+            return SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(content=None, reasoning_content="internal reasoning only"),
+                finish_reason="stop",
+            )])
+
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=FakeCompletions())
+    )
+    fake_openai = SimpleNamespace(OpenAI=lambda **_kwargs: fake_client)
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+    result = llm_config.invoke_nvidia_chat_completion(
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "test-nvidia-key",
+        "Return JSON only.",
+        max_tokens=2048,
+        timeout_seconds=30,
+    )
+
+    assert result == ""
