@@ -66,7 +66,6 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   const [pipelineMessage, setPipelineMessage] = useState<string>('');
   const activeWsRef = useRef<WebSocket | null>(null);
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const completionHandledRef = useRef<string | null>(null);
   const [pipelineTransport, setPipelineTransport] = useState<'websocket' | 'polling'>('polling');
 
   const [reviewStatus, setReviewStatus] = useState<string | null>(null);
@@ -120,7 +119,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
     }
   };
 
-  const loadDocumentFromHistory = async (jobId: string) => {
+  const loadDocumentFromHistory = async (jobId: string): Promise<boolean> => {
     try {
       const token = sessionStorage.getItem('access_token');
       const response = await axios.get(`${API_BASE_URL}/documents/${jobId}`, {
@@ -153,8 +152,12 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
       setClauses(safeClauses);
       setReviewStatus(null);
       setReviewComments('');
+      return true;
     } catch (error) {
       console.error('Failed to load document details:', error);
+      setAnalysisResult(null);
+      setClauses([]);
+      return false;
     }
   };
 
@@ -199,7 +202,6 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
       activeWsRef.current.close();
       activeWsRef.current = null;
     }
-    completionHandledRef.current = null;
     setActiveJobId(null);
     setAnalysisResult(null);
     setClauses([]);
@@ -233,6 +235,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
       let terminalHandled = false;
       let wsCompleted = false;
       let pollInterval: ReturnType<typeof setInterval> | null = null;
+      let pollInFlight = false;
       const startTime = Date.now();
 
       const cleanupProcessing = () => {
@@ -255,9 +258,14 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
         terminalHandled = true;
         wsCompleted = true;
         cleanupProcessing();
-        await loadDocumentFromHistory(jobId);
-        window.dispatchEvent(new Event('audit_updated'));
+        const loaded = await loadDocumentFromHistory(jobId);
         setLoading(false);
+        if (!loaded) {
+          setPipelineMessage('Processing completed, but results could not be loaded. Reopen this document from Audit & History.');
+          alert('The server completed processing, but the results could not be loaded. Reopen the document from Audit & History.');
+          return;
+        }
+        window.dispatchEvent(new Event('audit_updated'));
         setPipelineStage(5);
         setPipelineMessage('Document analysis completed.');
         selectWorkspaceTab('clauses');
@@ -289,7 +297,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
         const ticketResponse = await axios.post(
           `${API_BASE_URL}/documents/${jobId}/stream-ticket`,
           {},
-          { headers: { Authorization: `Bearer ${token}` } },
+          { headers: { Authorization: `Bearer ${token}` }, timeout: 10000 },
         );
         streamTicket = ticketResponse.data?.ticket || '';
       } catch (ticketError) {
@@ -327,15 +335,18 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
           if (pollInterval) clearInterval(pollInterval);
           return;
         }
+        if (pollInFlight) return;
         // Enforce timeout even when every network status request errors.
         if (Date.now() - startTime > 900000) {
           finishTimedOut();
           return;
         }
 
+        pollInFlight = true;
         try {
           const statusRes = await axios.get(`${API_BASE_URL}/documents/status/${jobId}`, {
             headers: { Authorization: `Bearer ${token}` },
+            timeout: 10000,
           });
           if (statusRes.data?.stage) setPipelineStage(statusRes.data.stage);
           if (statusRes.data?.message) setPipelineMessage(statusRes.data.message);
@@ -350,6 +361,8 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
         } catch (pollErr) {
           console.error('Polling status error:', pollErr);
           finishTimedOut();
+        } finally {
+          pollInFlight = false;
         }
       }, 2500);
       pollIntervalRef.current = pollInterval;
