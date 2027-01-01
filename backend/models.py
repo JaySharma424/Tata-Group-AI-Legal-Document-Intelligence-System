@@ -91,11 +91,11 @@ class DocumentModel(Base):
     entities_detected = Column(Integer, default=0)
     requires_manual_review = Column(Boolean, default=False)
     
-    ragas_faithfulness = Column(Float, nullable=True, default=0.0)
-    ragas_answer_relevancy = Column(Float, nullable=True, default=0.0)
-    ragas_context_precision = Column(Float, nullable=True, default=0.0)
-    ragas_context_recall = Column(Float, nullable=True, default=0.0)
-    ragas_answer_correctness = Column(Float, nullable=True, default=0.0)
+    ragas_faithfulness = Column(Float, nullable=True, default=None)
+    ragas_answer_relevancy = Column(Float, nullable=True, default=None)
+    ragas_context_precision = Column(Float, nullable=True, default=None)
+    ragas_context_recall = Column(Float, nullable=True, default=None)
+    ragas_answer_correctness = Column(Float, nullable=True, default=None)
     
     llm_model_used = Column(String, default="nvidia/nemotron-3.5-lightning-30b-a3b")
     api_key_masked = Column(String, default="Not configured")
