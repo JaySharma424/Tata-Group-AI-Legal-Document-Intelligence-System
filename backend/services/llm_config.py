@@ -300,6 +300,52 @@ def set_global_default_from_business_unit(business_unit: str) -> dict:
     )
 
 
+def invoke_nvidia_chat_completion(
+    model: str,
+    api_key: str,
+    prompt: str,
+    *,
+    max_tokens: int = 6144,
+) -> str:
+    """Call NVIDIA's OpenAI-compatible endpoint with Nemotron thinking disabled.
+
+    Nemotron 3.5 can emit its reasoning separately from message.content when
+    thinking is enabled. Clause JSON must be in the final content field, so use
+    NVIDIA's documented chat_template_kwargs switch to request a direct answer.
+    """
+    from openai import OpenAI
+
+    client = OpenAI(
+        base_url="https://integrate.api.nvidia.com/v1",
+        api_key=api_key,
+        timeout=180.0,
+        max_retries=1,
+    )
+    completion = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0,
+        max_tokens=max_tokens,
+        stream=False,
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+    )
+    if not completion.choices:
+        raise RuntimeError("NVIDIA returned no completion choices.")
+    message = completion.choices[0].message
+    content = (getattr(message, "content", None) or "").strip()
+    if not content:
+        finish_reason = getattr(completion.choices[0], "finish_reason", None)
+        reasoning = getattr(message, "reasoning_content", None)
+        reasoning_note = (
+            f" The provider returned {len(reasoning)} reasoning characters but no final content."
+            if isinstance(reasoning, str) and reasoning else ""
+        )
+        raise RuntimeError(
+            f"NVIDIA returned an empty final answer (finish_reason={finish_reason}).{reasoning_note}"
+        )
+    return content
+
+
 def create_chat_model(
     provider: str,
     model: str,

@@ -740,14 +740,27 @@ def test_nvidia_clause_reasoning_uses_plain_chat_json_and_output_token_budget(mo
                 "proposed_redline": "The Supplier's aggregate liability shall be capped at 100% of annual fees.",
             }]}))
 
-    def fake_create_chat_model(provider, model, api_key, **kwargs):
+    def fake_invoke_nvidia(model, api_key, prompt, *, max_tokens):
         captured.update({
-            "provider": provider,
+            "provider": "nvidia",
             "model": model,
             "api_key": api_key,
-            "model_options": kwargs,
+            "prompt": prompt,
+            "max_tokens": max_tokens,
         })
-        return FakeNvidiaModel()
+        return json.dumps({"analyses": [{
+            "clause_type": "Liability",
+            "extracted_text": "The supplier accepts unlimited liability.",
+            "confidence_score": 0.91,
+            "risk_level": "HIGH",
+            "risk_rationale": "Unlimited liability exceeds the approved cap in POLICY-LIAB-001.",
+            "involved_party": "Supplier",
+            "rag_reference_used": "POLICY-LIAB-001",
+            "page_reference": "4",
+            "obligation_owner": "Procurement",
+            "recommended_action": "Escalate to Legal and negotiate a cap.",
+            "proposed_redline": "The Supplier's aggregate liability shall be capped at 100% of annual fees.",
+        }]})
 
     monkeypatch.setattr(reasoning_service_module, "get_llm_config", lambda _unit: {
         "provider": "nvidia",
@@ -756,7 +769,7 @@ def test_nvidia_clause_reasoning_uses_plain_chat_json_and_output_token_budget(mo
         "is_configured": True,
         "config_source": "global_default",
     })
-    monkeypatch.setattr(reasoning_service_module, "create_chat_model", fake_create_chat_model)
+    monkeypatch.setattr(reasoning_service_module, "invoke_nvidia_chat_completion", fake_invoke_nvidia)
 
     source_clause = {
         "clause_type": "Liability",
@@ -778,7 +791,7 @@ def test_nvidia_clause_reasoning_uses_plain_chat_json_and_output_token_budget(mo
     assert result[0]["rag_reference_used"] == "POLICY-LIAB-001"
     assert captured["provider"] == "nvidia"
     assert captured["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
-    assert captured["model_options"]["max_completion_tokens"] == 6144
+    assert captured["max_tokens"] == 6144
     assert "Return exactly one JSON object" in captured["prompt"]
     assert "with_structured_output" not in captured["prompt"]
 
@@ -793,16 +806,17 @@ def test_nvidia_admin_connection_test_uses_plain_chat_completion(monkeypatch):
             captured["prompt"] = prompt
             return SimpleNamespace(content="OK")
 
-    def fake_create_chat_model(provider, model, api_key, **kwargs):
+    def fake_invoke_nvidia(model, api_key, prompt, *, max_tokens):
         captured.update({
-            "provider": provider,
+            "provider": "nvidia",
             "model": model,
             "api_key": api_key,
-            **kwargs,
+            "prompt": prompt,
+            "max_tokens": max_tokens,
         })
-        return FakeNvidiaModel()
+        return "OK"
 
-    monkeypatch.setattr(admin_routes, "create_chat_model", fake_create_chat_model)
+    monkeypatch.setattr(admin_routes, "invoke_nvidia_chat_completion", fake_invoke_nvidia)
 
     admin_routes._test_dynamic_llm_connection(
         "nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", "test-key"
@@ -811,5 +825,5 @@ def test_nvidia_admin_connection_test_uses_plain_chat_completion(monkeypatch):
     assert captured["provider"] == "nvidia"
     assert captured["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
     assert captured["api_key"] == "test-key"
-    assert captured["max_completion_tokens"] == 64
+    assert captured["max_tokens"] == 64
     assert "exactly the uppercase token OK" in captured["prompt"]

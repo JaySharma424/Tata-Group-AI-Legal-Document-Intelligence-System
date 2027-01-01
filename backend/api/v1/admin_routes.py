@@ -16,6 +16,7 @@ from backend.document_pipeline.clause_extraction.reasoning_service import (
 from backend.services.llm_config import (
     DEFAULT_PROVIDER_SCOPE,
     create_chat_model,
+    invoke_nvidia_chat_completion,
     get_business_unit_llm_configs,
     get_business_unit_provider_config,
     get_gcp_default_llm_config,
@@ -272,16 +273,12 @@ async def activate_gcp_default(
 
 def _test_dynamic_llm_connection(provider: str, model_name: str, api_key: str) -> None:
     if provider.strip().lower() == "nvidia":
-        model = create_chat_model(
-            provider,
+        output = invoke_nvidia_chat_completion(
             model_name,
             api_key,
-            max_completion_tokens=64,
-        )
-        response = model.invoke(
-            "Connection test. Reply with exactly the uppercase token OK and no other text."
-        )
-        output = _extract_text_content(getattr(response, "content", response)).strip()
+            "Connection test. Reply with exactly the uppercase token OK and no other text.",
+            max_tokens=64,
+        ).strip()
         if output.upper() != "OK":
             raise ValueError(
                 "The NVIDIA model responded, but the plain chat-completion check did not return OK."
