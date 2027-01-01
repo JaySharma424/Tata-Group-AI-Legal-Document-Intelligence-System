@@ -96,8 +96,11 @@ async def process_review_action(
             detail="An administrator has already decided on this document.",
         )
 
-    reviewer_roles = {"Admin", "General Counsel", "Senior Reviewer", "Compliance Officer", "Legal Analyst"}
-    if action_upper in {"ACCEPT", "REJECT"} and not check_is_admin(current_user) and current_user.role not in reviewer_roles:
+    reviewer_roles = {
+        "Admin", "General Counsel", "Senior Reviewer",
+        "Compliance Officer", "Procurement Specialist", "Legal Analyst",
+    }
+    if action_upper in {"ACCEPT", "REJECT", "EDIT", "ESCALATE"} and not check_is_admin(current_user) and current_user.role not in reviewer_roles:
         raise HTTPException(status_code=403, detail="Your role is not authorized to finalize this document review.")
 
     if action_upper == "EDIT":
