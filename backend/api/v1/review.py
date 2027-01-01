@@ -16,7 +16,11 @@ router = APIRouter()
 
 class EditedClause(BaseModel):
     id: int
-    extracted_text: str = Field(min_length=1, max_length=20000)
+    edited_text: str = Field(
+        min_length=1,
+        max_length=20000,
+        validation_alias=AliasChoices("edited_text", "extracted_text"),
+    )
 
 
 class ReviewActionRequest(BaseModel):
