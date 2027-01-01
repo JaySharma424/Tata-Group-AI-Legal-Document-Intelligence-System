@@ -1221,3 +1221,37 @@ def test_nvidia_admin_connection_test_uses_plain_chat_completion(monkeypatch):
     assert captured["api_key"] == "test-key"
     assert captured["max_tokens"] == 64
     assert "exactly the uppercase token OK" in captured["prompt"]
+
+
+def test_nvidia_direct_completion_disables_nemotron_thinking(monkeypatch):
+    captured = {}
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(content='{"analyses": []}', reasoning_content=None),
+                finish_reason="stop",
+            )])
+
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=FakeCompletions())
+    )
+    fake_openai = SimpleNamespace(OpenAI=lambda **kwargs: (
+        captured.update({"client": kwargs}) or fake_client
+    ))
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+    result = llm_config.invoke_nvidia_chat_completion(
+        "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "test-nvidia-key",
+        "Return JSON only.",
+        max_tokens=6144,
+    )
+
+    assert result == '{"analyses": []}'
+    assert captured["client"]["base_url"] == "https://integrate.api.nvidia.com/v1"
+    assert captured["client"]["api_key"] == "test-nvidia-key"
+    assert captured["max_tokens"] == 6144
+    assert captured["stream"] is False
+    assert captured["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
