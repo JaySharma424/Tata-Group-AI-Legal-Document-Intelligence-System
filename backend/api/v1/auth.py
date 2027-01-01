@@ -153,7 +153,10 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
 # --- Endpoints ---
 
 @router.get("/business-units")
-async def get_business_units(db: Session = Depends(get_db)):
+async def get_business_units(
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     existing_units = (
         db.query(UserModel.business_unit)
         .distinct()
