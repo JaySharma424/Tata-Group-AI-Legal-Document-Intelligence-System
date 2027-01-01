@@ -887,3 +887,50 @@ def test_empty_nvidia_final_answer_is_structured_output_error(monkeypatch):
         )
 
     assert captured == {"max_tokens": 2048, "timeout_seconds": 30}
+
+
+def test_reasoning_node_completion_preserves_latest_clause_progress(monkeypatch):
+    progress_event = SimpleNamespace(
+        step="REASONING_EVALUATION",
+        progress=94,
+        message="Evaluated 8 of 8 clause sections.",
+        payload=json.dumps({
+            "langgraph_node": "evaluate_clauses",
+            "status": "running",
+            "completed_clauses": 8,
+            "total_clauses": 8,
+        }),
+    )
+
+    class Query:
+        def filter(self, *_args):
+            return self
+
+        def order_by(self, *_args):
+            return self
+
+        def first(self):
+            return progress_event
+
+    db = SimpleNamespace(query=lambda *_args: Query())
+    published = []
+    monkeypatch.setattr(
+        document_worker,
+        "publish_pipeline_event",
+        lambda _db, *args: published.append(args),
+    )
+
+    result = document_worker._run_observed_node(
+        {"db": db, "job_id": "progress-job"},
+        "evaluate_clauses",
+        4,
+        "REASONING_EVALUATION",
+        80,
+        "Running legal reasoning and risk classification.",
+        lambda _state: {"final_clauses": [{"clause_type": "Liability"}]},
+    )
+
+    assert result["final_clauses"]
+    # Completion event must not reset the final clause progress to 80%.
+    assert published[-1][2] == 94
+    assert published[-1][3] == "Evaluated 8 of 8 clause sections."
