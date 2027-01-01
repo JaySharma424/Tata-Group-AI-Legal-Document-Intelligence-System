@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import axios from 'axios';
-import { Bot, Send, X, Maximize2, Minimize2, Loader2, Award, Sparkles } from 'lucide-react';
+import { Send, X, Maximize2, Minimize2, Loader2, Award } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 
 interface ChatMessage {
