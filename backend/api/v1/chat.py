@@ -105,7 +105,7 @@ async def chat_with_legal_rag(
         document_context = (
             f"Filename: {doc.filename}\n"
             f"Business unit: {doc.business_unit or 'Not specified'}\n"
-            f"Document status: {doc.status or 'Not specified'}\n"
+            f"Review status: {doc.review_status or 'Not specified'}\n"
         )
     if clauses:
         clause_blocks = []
