@@ -1,25 +1,27 @@
 # Tata Group AI Legal Document Intelligence System
 
-<p align="center">
-  <img src="frontend/public/favicon.svg" alt="Tata AI Legal Intelligence" width="72" />
-</p>
+<div align="center">
 
-<p align="center">
-  <a href="https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System/actions/workflows/ci-cd.yml"><img src="https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System/actions/workflows/ci-cd.yml/badge.svg?branch=main" alt="CI and Cloud Run deployment" /></a>
-  <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12" />
-  <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111827" alt="React 19" />
-  <img src="https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
-  <img src="https://img.shields.io/badge/RAG-Hybrid%20Search-6D5CE7" alt="Hybrid RAG" />
-  <img src="https://img.shields.io/badge/Deployment-Google%20Cloud%20Run-4285F4?logo=googlecloud&logoColor=white" alt="Google Cloud Run" />
-</p>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0F172A,50:334155,100:14B8A6&height=190&section=header&text=AI%20Legal%20Document%20Intelligence&fontSize=34&fontColor=F8FAFC&animation=fadeIn&fontAlignY=38&desc=Contract%20Review%20%7C%20Hybrid%20RAG%20%7C%20Human-in-the-Loop&descAlignY=60&descSize=15" alt="AI Legal Document Intelligence banner" />
 
-<p align="center">
-  <a href="#project-demonstration">Demo</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="#what-the-system-does">Features</a> ·
-  <a href="#local-development">Run locally</a> ·
-  <a href="#known-limitations-and-responsible-use">Limitations</a>
-</p>
+<img src="frontend/public/favicon.svg" alt="Tata AI Legal Intelligence" width="64" />
+
+<a href="https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System/actions/workflows/ci-cd.yml"><img src="https://github.com/JaySharma424/Tata-Group-AI-Legal-Document-Intelligence-System/actions/workflows/ci-cd.yml/badge.svg?branch=main" alt="CI and Cloud Run deployment" /></a>
+<img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12" />
+<img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111827" alt="React 19" />
+<img src="https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
+<img src="https://img.shields.io/badge/RAG-Hybrid_Search-8B5CF6" alt="Hybrid RAG" />
+<img src="https://img.shields.io/badge/Cloud-Google_Cloud_Run-4285F4?logo=googlecloud&logoColor=white" alt="Google Cloud Run" />
+
+[**▶ Watch project demo**](https://drive.google.com/file/d/1eA83tzfHt-yk__iCNbwww4Ht69fUWrT4/view?usp=sharing) ·
+[Architecture](#architecture) ·
+[Features](#what-the-system-does) ·
+[Setup](#local-development) ·
+[Security](#data-and-security-model)
+
+<img src="https://readme-typing-svg.demolab.com?font=Fira+Code&size=17&pause=1300&color=14B8A6&center=true&vCenter=true&width=720&lines=From+document+upload+to+clause-level+insight;Hybrid+semantic+%2B+lexical+policy+retrieval;AI-assisted+analysis%2C+human-led+decisions" alt="Project workflow summary" />
+
+</div>
 
 
 An AI-assisted legal document review platform for extracting contract clauses, retrieving relevant policy guidance, identifying potential risk, and supporting accountable human review.
@@ -28,9 +30,13 @@ An AI-assisted legal document review platform for extracting contract clauses, r
 
 ## Project demonstration
 
-**Video presentation:** https://drive.google.com/file/d/1eA83tzfHt-yk__iCNbwww4Ht69fUWrT4/view?usp=sharing
+<p align="center">
+  <a href="https://drive.google.com/file/d/1eA83tzfHt-yk__iCNbwww4Ht69fUWrT4/view?usp=sharing">
+    <img src="https://img.shields.io/badge/Watch-Demo_Video-0F766E?style=for-the-badge&logo=googledrive&logoColor=white" alt="Watch project demo video" />
+  </a>
+</p>
 
-The presentation link above is intentionally retained. It is the project demonstration video.
+The video above demonstrates the project workflow and application interface.
 
 ## What the system does
 
@@ -38,31 +44,38 @@ The platform accepts legal and business documents, extracts their contents, iden
 
 Main capabilities:
 
-- Document upload with business-unit, document-type, counterparty, jurisdiction, confidentiality, and review-priority metadata.
-- Text extraction from digital PDFs and scanned PDF pages, plus DOCX, TXT, CSV, PNG, JPG, and JPEG uploads.
-- Page-aware and heading-aware segmentation, retaining page references and overlapping context.
-- Clause normalization and policy-context retrieval.
-- Hybrid retrieval combining dense semantic search in Qdrant with BM25 lexical search.
-- Structured LLM-based clause analysis, risk rationale, and proposed remediation wording.
-- Document-level processing events and status reporting.
-- Human review actions: accept, edit, reject, and escalate.
-- Audit history and document report/remediation exports.
-- Admin-managed LLM provider configuration with shared defaults and business-unit overrides.
-- RAGAS evaluation metrics for faithfulness, answer relevancy, context precision, and context recall.
+<div align="center">
+
+| 📄 Document intelligence | 🧠 AI and retrieval |
+|---|---|
+| Multi-format upload and OCR | MiniLM semantic embeddings |
+| Page-aware clause extraction | Qdrant vector search |
+| Clause normalization | BM25 lexical retrieval |
+| Processing status and history | Hybrid policy ranking |
+
+| ⚖️ Human review | ⚙️ Administration |
+|---|---|
+| Accept, edit, reject and escalate | Shared and business-unit LLM settings |
+| Audit history | NVIDIA NIM, Gemini, OpenAI and Anthropic |
+| Risk rationale and remediation | Governance and reporting exports |
+| Reviewer-controlled decisions | RAGAS evaluation metrics |
+
+</div>
 
 The system is an assistive review workflow. It is not a substitute for legal advice or a final autonomous legal decision.
 
 <details>
-<summary><strong>Quick project guide — expand to explore</strong></summary>
+<summary><strong>🧭 Explore the documentation</strong></summary>
 
-| Start here | What you will find |
+| Section | Explore |
 |---|---|
-| [Project demonstration](#project-demonstration) | Video walkthrough of the application |
-| [Architecture](#architecture) | System architecture and document-processing sequence |
-| [Hybrid RAG](#hybrid-rag-and-policy-grounding) | MiniLM embeddings, Qdrant, BM25 and policy grounding |
-| [Product interface](#product-interface-and-user-journeys) | Reviewer, administrator and assistant workflows |
-| [Local development](#local-development) | Environment setup, backend/frontend startup and tests |
-| [Known limitations](#known-limitations-and-responsible-use) | Current constraints and responsible-use guidance |
+| 🎬 Demo | [Watch the project walkthrough](#project-demonstration) |
+| 🧩 Capabilities | [What the system does](#what-the-system-does) |
+| 🏗️ Architecture | [System design and processing sequence](#architecture) |
+| 🔎 Retrieval | [Hybrid RAG and policy grounding](#hybrid-rag-and-policy-grounding) |
+| 🖥️ Product | [Interface and user journeys](#product-interface-and-user-journeys) |
+| 🛠️ Developer guide | [Local setup and tests](#local-development) |
+| 🔐 Trust | [Security and responsible use](#data-and-security-model) |
 
 </details>
 
@@ -282,7 +295,6 @@ All displayed operational timestamps are formatted for **Asia/Kolkata (IST)** in
 <p align="center">
   <img src="https://skillicons.dev/icons?i=python,fastapi,react,ts,vite,tailwind,postgres,docker,gcp,githubactions&theme=dark" alt="Python, FastAPI, React, TypeScript, Vite, Tailwind CSS, PostgreSQL, Docker, Google Cloud and GitHub Actions" />
 </p>
-
 
 | Layer | Technologies |
 |---|---|
