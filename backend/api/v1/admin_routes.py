@@ -1,4 +1,5 @@
 from datetime import datetime
+from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -8,7 +9,10 @@ from sqlalchemy.orm import Session
 from backend.api.v1.admin_auth import check_is_admin, is_owner_admin_email
 from backend.api.v1.auth import get_current_user, normalize_business_unit
 from backend.database import get_db
-from backend.models import UserModel
+from backend.models import (
+    UserModel, DocumentModel, ClauseModel, AuditLogModel,
+    PipelineEventModel, DocumentPageModel,
+)
 from backend.document_pipeline.clause_extraction.reasoning_service import (
     _extract_text_content,
     sanitize_provider_error,
@@ -331,6 +335,132 @@ async def test_llm_connection(req: LLMConfigRequest):
             detail=f"Connection failed for {req.provider} model '{model}': {safe_detail}",
         ) from exc
     return {"status": "success", "message": f"Successfully connected to {model}."}
+
+
+
+@router.delete("/admin/users/{user_id}")
+async def permanently_delete_managed_user(
+    user_id: int,
+    current_user: UserModel = Depends(require_owner_user),
+    db: Session = Depends(get_db),
+):
+    """Permanently remove an account while preserving document and audit history."""
+    user = db.query(UserModel).filter(UserModel.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if user.email.strip().casefold() == current_user.email.strip().casefold():
+        raise HTTPException(status_code=409, detail="The account owner cannot delete their own account.")
+    if is_owner_admin_email(user.email):
+        raise HTTPException(status_code=403, detail="The designated owner account is protected.")
+
+    original_email = user.email
+    try:
+        # Keep review history queryable: transfer the FK to the owner and retain
+        # the original actor explicitly in the immutable audit note.
+        audit_rows = db.query(AuditLogModel).filter(
+            AuditLogModel.user_email == original_email
+        ).all()
+        for audit in audit_rows:
+            original_note = (audit.notes or "").strip()
+            audit.notes = f"[Original actor account deleted: {original_email}] {original_note}".strip()
+            audit.user_email = current_user.email
+        db.query(UserModel).filter(UserModel.id == user_id).update(
+            {UserModel.is_active: False}, synchronize_session=False
+        )
+        db.delete(user)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Account deletion failed; no changes were committed.") from exc
+
+    return {
+        "status": "success",
+        "deleted_user_id": user_id,
+        "deleted_email": original_email,
+        "preserved_audit_records": len(audit_rows),
+        "message": "Account and login sessions permanently deleted. Documents remain available; uploader references are detached.",
+    }
+
+
+@router.delete("/admin/documents/{job_id}")
+async def permanently_delete_document(
+    job_id: str,
+    current_user: UserModel = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    """Remove a document and all analysis records; fail closed if vector cleanup fails."""
+    doc = db.query(DocumentModel).filter(DocumentModel.job_id == job_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    try:
+        # Document-level vector storage is currently a no-op, but this cleanup
+        # is ready for any points carrying the job_id payload in this collection.
+        from backend.services.rag_service import RAGKnowledgeService
+        rag = RAGKnowledgeService()
+        rag.delete_document_knowledge(job_id)
+
+        # Original uploads are processed from a temporary file and are not
+        # persisted. Remove only generated reports whose names are scoped to
+        # this exact job identifier.
+        reports_dir = Path("backend/storage/reports").resolve()
+        if reports_dir.exists():
+            for candidate in reports_dir.glob(f"{job_id}*"):
+                resolved = candidate.resolve()
+                if reports_dir in resolved.parents and resolved.is_file():
+                    resolved.unlink()
+
+        db.query(PipelineEventModel).filter(PipelineEventModel.job_id == job_id).delete(synchronize_session=False)
+        db.query(DocumentPageModel).filter(DocumentPageModel.job_id == job_id).delete(synchronize_session=False)
+        db.query(ClauseModel).filter(ClauseModel.job_id == job_id).delete(synchronize_session=False)
+        db.query(AuditLogModel).filter(AuditLogModel.job_id == job_id).delete(synchronize_session=False)
+        db.delete(doc)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Document deletion could not be completed safely. No database changes were committed.",
+        ) from exc
+
+    return {
+        "status": "success",
+        "job_id": job_id,
+        "message": "Document, extracted pages, clauses, pipeline events, audit entries and generated reports were deleted.",
+    }
+
+
+@router.get("/admin/activity")
+async def get_admin_activity(
+    action: Optional[str] = Query(default=None, max_length=40),
+    actor: Optional[str] = Query(default=None, max_length=320),
+    job_id: Optional[str] = Query(default=None, max_length=120),
+    limit: int = Query(default=100, ge=1, le=500),
+    current_user: UserModel = Depends(require_admin_user),
+    db: Session = Depends(get_db),
+):
+    query = db.query(AuditLogModel, DocumentModel.filename).outerjoin(
+        DocumentModel, AuditLogModel.job_id == DocumentModel.job_id
+    )
+    if action:
+        query = query.filter(AuditLogModel.action.ilike(f"%{action.strip()}%"))
+    if actor:
+        query = query.filter(AuditLogModel.user_email.ilike(f"%{actor.strip()}%"))
+    if job_id:
+        query = query.filter(AuditLogModel.job_id == job_id.strip())
+    rows = query.order_by(AuditLogModel.timestamp.desc()).limit(limit).all()
+    return {
+        "activities": [{
+            "id": audit.id,
+            "job_id": audit.job_id,
+            "file_name": filename or "Deleted document",
+            "actor": audit.user_email,
+            "action": audit.action,
+            "notes": audit.notes or audit.reviewer_comment or "",
+            "escalated": bool(audit.escalation_status),
+            "timestamp": audit.timestamp.isoformat() if audit.timestamp else None,
+        } for audit, filename in rows]
+    }
 
 
 @router.get("/admin/users")
