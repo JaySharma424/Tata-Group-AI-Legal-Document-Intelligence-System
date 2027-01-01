@@ -1396,3 +1396,10 @@ def test_non_admin_cannot_override_final_admin_governance_decision():
             Database(),
         ))
     assert error.value.status_code == 409
+
+
+def test_edited_clause_accepts_explicit_field_and_legacy_payload_alias():
+    explicit = review.EditedClause(id=10, edited_text="Accepted replacement wording.")
+    legacy = review.EditedClause(id=11, extracted_text="Legacy client replacement wording.")
+    assert explicit.edited_text == "Accepted replacement wording."
+    assert legacy.edited_text == "Legacy client replacement wording."
