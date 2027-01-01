@@ -116,7 +116,9 @@ async def approve_pending_user(
         raise HTTPException(status_code=409, detail="This user is no longer awaiting approval.")
 
     user.approval_status = "APPROVED"
-    user.role = request.role
+    # The designated owner must never be downgraded by an approval form.
+    user.role = "Admin" if is_owner_admin_email(user.email) else request.role
+    user.is_active = True
     user.approved_by = current_user.email
     user.approved_at = datetime.utcnow()
     db.commit()
