@@ -42,11 +42,17 @@ export function LegalChatWidget({ currentDocumentId }: { currentDocumentId?: str
         text: msg.text
       }));
 
+      const token = sessionStorage.getItem('access_token');
+      if (!token) {
+        throw new Error('Your session has expired. Sign in again to use the legal assistant.');
+      }
       const response = await axios.post(`${API_BASE_URL}/chat/query`, {
         query: userText,
-        user_id: "demo_user@tata.com",
         document_id: currentDocumentId || null,
         chat_history: backendHistory
+      }, {
+        headers: { Authorization: `Bearer ${token}` },
+        timeout: 60000,
       });
 
       setMessages(prev => [...prev, { role: 'assistant', text: response.data.answer }]);
