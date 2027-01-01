@@ -60,6 +60,13 @@ class FakeQdrant:
         assert wait is True
         self.points.update({str(point.id): point for point in points})
 
+    def delete(self, collection_name, points_selector, wait):
+        assert collection_name in self.collection_names
+        assert wait is True
+        self.last_delete_filter = points_selector
+        return SimpleNamespace(operation_id=1)
+
+
 
 def test_static_policy_files_load_structured_references():
     service = object.__new__(RAGKnowledgeService)
@@ -990,3 +997,24 @@ def test_reasoning_node_completion_preserves_latest_clause_progress(monkeypatch)
     # Completion event must not reset the final clause progress to 80%.
     assert published[-1][3] == 94
     assert published[-1][4] == "Evaluated 8 of 8 clause sections."
+
+
+def test_document_vector_cleanup_is_scoped_to_job_id():
+    service = object.__new__(RAGKnowledgeService)
+    service.collection_name = "test-legal-policies"
+    service.qdrant = FakeQdrant()
+    service.qdrant.collection_names.add(service.collection_name)
+
+    operation_id = service.delete_document_knowledge("job-123")
+
+    assert operation_id == 1
+    condition = service.qdrant.last_delete_filter.must[0]
+    assert condition.key == "job_id"
+    assert condition.match.value == "job-123"
+
+
+def test_document_vector_cleanup_is_safe_when_qdrant_is_not_configured():
+    service = object.__new__(RAGKnowledgeService)
+    service.qdrant = None
+
+    assert service.delete_document_knowledge("job-123") == 0
