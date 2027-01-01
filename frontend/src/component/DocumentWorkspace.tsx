@@ -393,8 +393,10 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
     }
 
     try {
+      const token = sessionStorage.getItem('access_token');
       const response = await axios.get(`${API_BASE_URL}/documents/${targetId}/export-pdf`, {
         responseType: 'blob',
+        headers: { Authorization: `Bearer ${token}` },
       });
 
       const blob = new Blob([response.data], { type: 'application/pdf' });
@@ -419,8 +421,10 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
       return;
     }
     try {
+      const token = sessionStorage.getItem('access_token');
       const response = await axios.get(`${API_BASE_URL}/documents/${targetId}/export-remediation-docx`, {
         responseType: 'blob',
+        headers: { Authorization: `Bearer ${token}` },
       });
       const blob = new Blob([response.data], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
       const url = window.URL.createObjectURL(blob);
