@@ -37,6 +37,7 @@ langsmith
 # LLM Providers
 langchain-google-genai>=1.0.4
 langchain-openai
+openai>=1.40.0
 langchain-nvidia-ai-endpoints
 langchain-anthropic
 langchain-groq
