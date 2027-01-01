@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from backend.database import SessionLocal
 from backend.models import DocumentModel, DocumentPageModel, ClauseModel, PipelineEventModel
-from backend.services.rag_service import RAGKnowledgeService
+from backend.services.rag_service import MIN_POLICY_RELEVANCE_SCORE, RAGKnowledgeService
 from backend.document_pipeline.normalization.normalization_service import ClauseNormalizationService
 from backend.document_pipeline.clause_extraction.reasoning_service import (
     LegalReasoningService,
@@ -435,7 +435,7 @@ def _segment_clauses_operation(state: dict) -> dict:
 
 def _retrieve_policies_operation(state: dict) -> dict:
     enriched_candidates = []
-    similarity_floor = 0.20
+    similarity_floor = MIN_POLICY_RELEVANCE_SCORE
 
     for chunk in state["structured_chunks"]:
         policy_query = rephrase_clause_for_policy_retrieval(chunk["header"], chunk["text"])
