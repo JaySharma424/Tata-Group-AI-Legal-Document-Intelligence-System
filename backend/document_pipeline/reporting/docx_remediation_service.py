@@ -23,12 +23,12 @@ class DocxRemediationService:
         doc.add_paragraph()
 
         # Add Deviations Table
-        table = doc.add_table(rows=1, cols=4)
+        table = doc.add_table(rows=1, cols=5)
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.style = 'Table Grid'
         
         hdr_cells = table.rows[0].cells
-        headers = ["Clause Type", "Original Text", "Risk Rationale & Policy", "AI Proposed Redline"]
+        headers = ["Clause Type", "Original Text", "Risk Rationale & Policy", "AI Proposed Redline", "Reviewer Accepted Text"]
         for i, header_text in enumerate(headers):
             hdr_cells[i].text = header_text
             for paragraph in hdr_cells[i].paragraphs:
@@ -49,6 +49,7 @@ class DocxRemediationService:
             row_cells[1].text = str(clause.get('extracted_text', ''))
             row_cells[2].text = f"Risk: {clause.get('risk_level', 'LOW')}\nRationale: {clause.get('risk_rationale', '')}\nRef: {clause.get('rag_reference_used', 'N/A')}"
             row_cells[3].text = str(clause.get('proposed_redline') or 'No redline required (Standard Compliance)')
+            row_cells[4].text = str(clause.get('accepted_text') or 'Not edited by reviewer')
 
             for cell in row_cells:
                 for paragraph in cell.paragraphs:
