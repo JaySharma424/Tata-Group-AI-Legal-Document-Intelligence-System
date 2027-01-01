@@ -94,10 +94,10 @@ class RAGKnowledgeService:
             raise ValueError("Embedding inputs must be non-empty strings.")
 
         try:
-            model = _load_local_embedding_model(
-                self.embedding_model_name,
-                self.embedding_device,
-            )
+            model_name = getattr(self, "embedding_model_name", EMBEDDING_MODEL_NAME)
+            device = getattr(self, "embedding_device", EMBEDDING_DEVICE)
+            vector_dim = getattr(self, "vector_dim", EMBEDDING_VECTOR_DIMENSION)
+            model = _load_local_embedding_model(model_name, device)
             encoded = model.encode(
                 [item[:8000] for item in texts],
                 batch_size=max(1, int(os.getenv("EMBEDDING_BATCH_SIZE", "32"))),
@@ -106,10 +106,10 @@ class RAGKnowledgeService:
                 normalize_embeddings=True,
             )
             vectors = np.asarray(encoded, dtype=np.float32)
-            if vectors.ndim != 2 or vectors.shape != (len(texts), self.vector_dim):
+            if vectors.ndim != 2 or vectors.shape != (len(texts), vector_dim):
                 raise ValueError(
                     f"Embedding batch has shape {vectors.shape}; expected "
-                    f"({len(texts)}, {self.vector_dim})."
+                    f"({len(texts)}, {vector_dim})."
                 )
             if not np.isfinite(vectors).all():
                 raise ValueError("Embedding model returned non-finite values.")
@@ -117,19 +117,20 @@ class RAGKnowledgeService:
         except Exception:
             logger.exception(
                 "Local embedding generation failed (model=%s, device=%s).",
-                self.embedding_model_name,
-                self.embedding_device,
+                getattr(self, "embedding_model_name", EMBEDDING_MODEL_NAME),
+                getattr(self, "embedding_device", EMBEDDING_DEVICE),
             )
             raise
 
     def _get_embedding(self, text_input: str) -> List[float]:
+        vector_dim = getattr(self, "vector_dim", EMBEDDING_VECTOR_DIMENSION)
         if not text_input.strip():
-            return [0.0] * self.vector_dim
+            return [0.0] * vector_dim
         try:
             return self._get_embeddings([text_input])[0]
         except Exception as exc:
             logger.warning("Local query embedding unavailable (%s). Using BM25 fallback.", type(exc).__name__)
-            return [0.0] * self.vector_dim
+            return [0.0] * vector_dim
 
     def health_status(self) -> Dict[str, Any]:
         base = {
