@@ -95,7 +95,7 @@ class RAGKnowledgeService:
 
         try:
             model_name = getattr(self, "embedding_model_name", EMBEDDING_MODEL_NAME)
-            device = getattr(self, "embedding_device", EMBEDDING_DEVICE)
+            device = getattr(self, "embedding_device", "cpu")
             vector_dim = getattr(self, "vector_dim", EMBEDDING_VECTOR_DIMENSION)
             model = _load_local_embedding_model(model_name, device)
             encoded = model.encode(
@@ -118,7 +118,7 @@ class RAGKnowledgeService:
             logger.exception(
                 "Local embedding generation failed (model=%s, device=%s).",
                 getattr(self, "embedding_model_name", EMBEDDING_MODEL_NAME),
-                getattr(self, "embedding_device", EMBEDDING_DEVICE),
+                getattr(self, "embedding_device", "cpu"),
             )
             raise
 
